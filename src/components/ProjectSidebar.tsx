@@ -1,10 +1,18 @@
 import { type FormEvent, useEffect, useId, useRef, useState } from "react";
 
 import { isMacPlatform, type ProjectInfo } from "../lib/bareApi";
+import { FileTree } from "./FileTree";
+import { ProjectSearch } from "./ProjectSearch";
+
+export type SidebarMode = "files" | "search";
 
 interface ProjectSidebarProps {
   projects: ProjectInfo[];
   activeProjectId: string | null;
+  activeProjectRoot: string | null;
+  activeFilePath: string | null;
+  sidebarMode: SidebarMode;
+  searchFocusSeq: number;
   pathFormOpen: boolean;
   isDesktop: boolean;
   busy: boolean;
@@ -13,11 +21,23 @@ interface ProjectSidebarProps {
   onTogglePathForm: (open: boolean) => void;
   onOpenPath: (path: string) => Promise<void>;
   onCloseProject: (projectId: string) => void;
+  onSidebarModeChange: (mode: SidebarMode) => void;
+  onOpenFile: (absPath: string, relPath: string) => void;
+  onOpenMatch: (
+    absPath: string,
+    relPath: string,
+    line: number,
+    col: number,
+  ) => void;
 }
 
 export function ProjectSidebar({
   projects,
   activeProjectId,
+  activeProjectRoot,
+  activeFilePath,
+  sidebarMode,
+  searchFocusSeq,
   pathFormOpen,
   isDesktop,
   busy,
@@ -26,6 +46,9 @@ export function ProjectSidebar({
   onTogglePathForm,
   onOpenPath,
   onCloseProject,
+  onSidebarModeChange,
+  onOpenFile,
+  onOpenMatch,
 }: ProjectSidebarProps) {
   const [pathDraft, setPathDraft] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
@@ -51,137 +74,184 @@ export function ProjectSidebar({
   };
 
   return (
-    <aside className="sidebar" aria-label="Project Switcher">
-      <div className="pane-header">
-        <span className="pane-title">Projects</span>
-        <div className="header-actions">
-          <button
-            type="button"
-            className="mini-button"
-            onClick={() => onTogglePathForm(!pathFormOpen)}
-            title="Enter a project directory path directly"
-            disabled={!isDesktop || busy}
-          >
-            Path
-          </button>
-          <button
-            type="button"
-            className="mini-button mini-button--accent"
-            onClick={isDesktop ? onOpenPicker : () => onTogglePathForm(!pathFormOpen)}
-            title={`Open project (${modSymbol}Shift+O)`}
-            disabled={!isDesktop || busy}
-          >
-            + Open
-          </button>
-        </div>
-      </div>
-
-      {pathFormOpen ? (
-        <form className="open-path-form" onSubmit={handleSubmit}>
-          <label htmlFor={inputId} className="open-path-label">
-            Project path
-          </label>
-          <div className="open-path-row">
-            <input
-              ref={inputRef}
-              id={inputId}
-              type="text"
-              className="open-path-input"
-              placeholder="/path/to/project"
-              value={pathDraft}
-              onChange={(event) => setPathDraft(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Escape") {
-                  event.preventDefault();
-                  onTogglePathForm(false);
-                  return;
-                }
-                // Guard IME confirmation Enter (including Safari/WKWebView keyCode 229).
-                if (
-                  event.key === "Enter" &&
-                  (event.nativeEvent.isComposing || event.keyCode === 229)
-                ) {
-                  event.preventDefault();
-                }
-              }}
-            />
+    <aside className="sidebar" aria-label="Workspace Sidebar">
+      <div className="project-section">
+        <div className="pane-header">
+          <span className="pane-title">Projects</span>
+          <div className="header-actions">
             <button
-              type="submit"
-              className="mini-button mini-button--accent"
-              disabled={!pathDraft.trim() || busy}
+              type="button"
+              className="mini-button"
+              onClick={() => onTogglePathForm(!pathFormOpen)}
+              title="Enter a project directory path directly"
+              disabled={!isDesktop || busy}
             >
-              Open
+              Path
+            </button>
+            <button
+              type="button"
+              className="mini-button mini-button--accent"
+              onClick={isDesktop ? onOpenPicker : () => onTogglePathForm(!pathFormOpen)}
+              title={`Open project (${modSymbol}Shift+O)`}
+              disabled={!isDesktop || busy}
+            >
+              + Open
             </button>
           </div>
-        </form>
-      ) : null}
-
-      {projects.length === 0 ? (
-        <div className="sidebar-empty">
-          <p>No projects open.</p>
-          <p className="sidebar-empty-hint">
-            Click <strong>+ Open</strong> or press <code>{modSymbol}Shift+O</code>.
-          </p>
         </div>
-      ) : (
-        <ul className="project-list">
-          {projects.map((project, index) => {
-            const isActive = project.id === activeProjectId;
-            return (
-              <li
-                key={project.id}
-                className={
-                  isActive ? "project-item project-item--active" : "project-item"
-                }
-              >
-                <button
-                  type="button"
-                  className="project-select"
-                  onClick={() => onSelectProject(project.id)}
-                  title={project.root_path}
-                >
-                  <span className="project-row-top">
-                    <span className="project-name">{project.name}</span>
-                    <span className="project-badges">
-                      <span
-                        className="project-term-count"
-                        title={`${project.terminal_count} terminal(s)`}
-                      >
-                        {project.terminal_count}
-                      </span>
-                      {index < 9 ? (
-                        <span className="project-shortcut">
-                          {modSymbol}
-                          {index + 1}
-                        </span>
-                      ) : null}
-                    </span>
-                  </span>
-                  <span className="project-detail">{project.root_path}</span>
-                </button>
-                <button
-                  type="button"
-                  className="project-close"
-                  aria-label={`Close ${project.name}`}
-                  title={`Close ${project.name}`}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    onCloseProject(project.id);
-                  }}
-                  disabled={!isDesktop || busy}
-                >
-                  ×
-                </button>
-              </li>
-            );
-          })}
-        </ul>
-      )}
 
-      <p className="sidebar-note">
-        One window, instant project switches ({modSymbol}1–9). Running shells
-        stay alive inside <code>bare-server</code>.
-      </p>
+        {pathFormOpen ? (
+          <form className="open-path-form" onSubmit={handleSubmit}>
+            <label htmlFor={inputId} className="open-path-label">
+              Project path
+            </label>
+            <div className="open-path-row">
+              <input
+                ref={inputRef}
+                id={inputId}
+                type="text"
+                className="open-path-input"
+                placeholder="/path/to/project"
+                value={pathDraft}
+                onChange={(event) => setPathDraft(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Escape") {
+                    event.preventDefault();
+                    onTogglePathForm(false);
+                    return;
+                  }
+                  // Guard IME confirmation Enter (including Safari/WKWebView keyCode 229).
+                  if (
+                    event.key === "Enter" &&
+                    (event.nativeEvent.isComposing || event.keyCode === 229)
+                  ) {
+                    event.preventDefault();
+                  }
+                }}
+              />
+              <button
+                type="submit"
+                className="mini-button mini-button--accent"
+                disabled={!pathDraft.trim() || busy}
+              >
+                Open
+              </button>
+            </div>
+          </form>
+        ) : null}
+
+        {projects.length === 0 ? (
+          <div className="sidebar-empty">
+            <p>No projects open.</p>
+            <p className="sidebar-empty-hint">
+              Click <strong>+ Open</strong> or press <code>{modSymbol}Shift+O</code>.
+            </p>
+          </div>
+        ) : (
+          <ul className="project-list">
+            {projects.map((project, index) => {
+              const isActive = project.id === activeProjectId;
+              return (
+                <li
+                  key={project.id}
+                  className={
+                    isActive ? "project-item project-item--active" : "project-item"
+                  }
+                >
+                  <button
+                    type="button"
+                    className="project-select"
+                    onClick={() => onSelectProject(project.id)}
+                    title={project.root_path}
+                  >
+                    <span className="project-row-top">
+                      <span className="project-name">{project.name}</span>
+                      <span className="project-badges">
+                        <span
+                          className="project-term-count"
+                          title={`${project.terminal_count} terminal(s)`}
+                        >
+                          {project.terminal_count}
+                        </span>
+                        {index < 9 ? (
+                          <span className="project-shortcut">
+                            {modSymbol}
+                            {index + 1}
+                          </span>
+                        ) : null}
+                      </span>
+                    </span>
+                    <span className="project-detail">{project.root_path}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="project-close"
+                    aria-label={`Close ${project.name}`}
+                    title={`Close ${project.name}`}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      onCloseProject(project.id);
+                    }}
+                    disabled={!isDesktop || busy}
+                  >
+                    ×
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </div>
+
+      <div className="explorer-section">
+        <div className="explorer-tabs" role="tablist" aria-label="Explorer">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={sidebarMode === "files"}
+            className={
+              sidebarMode === "files"
+                ? "explorer-tab explorer-tab--active"
+                : "explorer-tab"
+            }
+            onClick={() => onSidebarModeChange("files")}
+          >
+            Files
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={sidebarMode === "search"}
+            className={
+              sidebarMode === "search"
+                ? "explorer-tab explorer-tab--active"
+                : "explorer-tab"
+            }
+            onClick={() => onSidebarModeChange("search")}
+            title={`Search (${modSymbol}Shift+F)`}
+          >
+            Search
+          </button>
+        </div>
+
+        <div className="explorer-body">
+          {sidebarMode === "files" ? (
+            <FileTree
+              projectRoot={activeProjectRoot}
+              activeFilePath={activeFilePath}
+              isDesktop={isDesktop}
+              onOpenFile={onOpenFile}
+            />
+          ) : (
+            <ProjectSearch
+              projectRoot={activeProjectRoot}
+              isDesktop={isDesktop}
+              focusSeq={searchFocusSeq}
+              onOpenMatch={onOpenMatch}
+            />
+          )}
+        </div>
+      </div>
     </aside>
   );
 }

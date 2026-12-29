@@ -1,14 +1,23 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { ProjectSidebar } from "./components/ProjectSidebar";
+import type { JumpTarget } from "./components/CodeMirrorEditor";
+import { EditorPanel, type EditorTab } from "./components/EditorPanel";
+import {
+  ProjectSidebar,
+  type SidebarMode,
+} from "./components/ProjectSidebar";
+import { QuickOpenDialog } from "./components/QuickOpenDialog";
 import { type ConnectionState, StatusBar } from "./components/StatusBar";
 import { TerminalPanel } from "./components/TerminalPanel";
 import {
+  basename,
   closeProject,
   createPreviewSnapshot,
   createTerminal,
   ensureServer,
+  ensureSettingsFile,
   fetchServerStatus,
+  formatDocument,
   inTauriRuntime,
   isMacPlatform,
   killTerminal,
@@ -18,17 +27,43 @@ import {
   openProject,
   pickProjectFolder,
   pingServer,
+  PREVIEW_DOC,
   PREVIEW_PROJECTS,
-  PREVIEW_TERMINALS,
   type ProjectInfo,
+  readFileText,
   resizeTerminal,
   sendTerminalInput,
   type ServerStatus,
   setActiveTerminal,
+  statFileChange,
   subscribeTerminal,
   type TerminalInfo,
   type TerminalSnapshot,
+  writeFileText,
 } from "./lib/bareApi";
+import { detectLanguageId } from "./lib/languages";
+
+interface ProjectEditorState {
+  tabs: EditorTab[];
+  activePath: string | null;
+}
+
+const EMPTY_EDITOR_STATE: ProjectEditorState = {
+  tabs: [],
+  activePath: null,
+};
+
+function relativePathFrom(root: string | null, absPath: string): string {
+  if (!root) {
+    return absPath;
+  }
+  const normalizedRoot = root.replace(/\\/g, "/").replace(/\/+$/, "");
+  const normalizedAbs = absPath.replace(/\\/g, "/");
+  if (normalizedAbs.startsWith(`${normalizedRoot}/`)) {
+    return normalizedAbs.slice(normalizedRoot.length + 1);
+  }
+  return absPath;
+}
 
 export function App() {
   const isDesktop = inTauriRuntime();
@@ -47,24 +82,87 @@ export function App() {
     isDesktop ? null : PREVIEW_PROJECTS[0].id,
   );
   const [terminals, setTerminals] = useState<TerminalInfo[]>(
-    isDesktop ? [] : PREVIEW_TERMINALS,
+    isDesktop ? [] : [],
   );
-  const [activeTerminalId, setActiveTerminalId] = useState<string | null>(
-    isDesktop ? null : PREVIEW_TERMINALS[0].id,
-  );
+  const [activeTerminalId, setActiveTerminalId] = useState<string | null>(null);
   const [snapshot, setSnapshot] = useState<TerminalSnapshot | null>(
     isDesktop ? null : createPreviewSnapshot(),
   );
   const [scrollOffset, setScrollOffset] = useState(0);
   const [pathFormOpen, setPathFormOpen] = useState(false);
 
+  const [sidebarMode, setSidebarMode] = useState<SidebarMode>("files");
+  const [searchFocusSeq, setSearchFocusSeq] = useState(0);
+  const [quickOpenOpen, setQuickOpenOpen] = useState(false);
+  const [editorByProject, setEditorByProject] = useState<
+    Record<string, ProjectEditorState>
+  >({});
+  const [jumpTarget, setJumpTarget] = useState<JumpTarget | null>(null);
+  const [editorNotice, setEditorNotice] = useState<string | null>(null);
+
   const selectionVersionRef = useRef(0);
   const activeTerminalIdRef = useRef<string | null>(activeTerminalId);
   activeTerminalIdRef.current = activeTerminalId;
+  const activeProjectIdRef = useRef<string | null>(activeProjectId);
+  activeProjectIdRef.current = activeProjectId;
+  const editorByProjectRef = useRef(editorByProject);
+  editorByProjectRef.current = editorByProject;
+  const projectsRef = useRef(projects);
+  projectsRef.current = projects;
+  const savingPathsRef = useRef<Set<string>>(new Set());
+  const noticeTimerRef = useRef<number | null>(null);
+  const jumpNonceRef = useRef(0);
   const inputQueueRef = useRef<{
     inFlight: boolean;
     pending: Array<{ terminalId: string; data: string }>;
   }>({ inFlight: false, pending: [] });
+
+  const showNotice = useCallback((message: string) => {
+    setEditorNotice(message);
+    if (noticeTimerRef.current !== null) {
+      window.clearTimeout(noticeTimerRef.current);
+    }
+    noticeTimerRef.current = window.setTimeout(() => {
+      setEditorNotice(null);
+      noticeTimerRef.current = null;
+    }, 4000);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (noticeTimerRef.current !== null) {
+        window.clearTimeout(noticeTimerRef.current);
+      }
+    };
+  }, []);
+
+  const updateProjectEditor = useCallback(
+    (
+      projectId: string,
+      updater: (prev: ProjectEditorState) => ProjectEditorState,
+    ) => {
+      setEditorByProject((prev) => {
+        const current = prev[projectId] ?? EMPTY_EDITOR_STATE;
+        const next = updater(current);
+        return { ...prev, [projectId]: next };
+      });
+    },
+    [],
+  );
+
+  const updateTab = useCallback(
+    (
+      projectId: string,
+      path: string,
+      updater: (tab: EditorTab) => EditorTab,
+    ) => {
+      updateProjectEditor(projectId, (state) => ({
+        ...state,
+        tabs: state.tabs.map((tab) => (tab.path === path ? updater(tab) : tab)),
+      }));
+    },
+    [updateProjectEditor],
+  );
 
   const refreshStatusAndProjects = useCallback(async () => {
     const [nextStatus, nextProjects] = await Promise.all([
@@ -193,6 +291,360 @@ export function App() {
     void bootstrap();
   }, [bootstrap, isDesktop]);
 
+  const handleOpenFile = useCallback(
+    async (
+      absPath: string,
+      relPath?: string,
+      jump?: { line: number; col: number },
+    ) => {
+      const projectId = activeProjectIdRef.current;
+      if (!projectId) {
+        return;
+      }
+      const project =
+        projectsRef.current.find((item) => item.id === projectId) ?? null;
+      const existing = (editorByProjectRef.current[projectId] ?? EMPTY_EDITOR_STATE)
+        .tabs
+        .find((tab) => tab.path === absPath);
+
+      if (existing) {
+        updateProjectEditor(projectId, (state) => ({
+          ...state,
+          activePath: absPath,
+        }));
+        if (jump) {
+          jumpNonceRef.current += 1;
+          setJumpTarget({ ...jump, nonce: jumpNonceRef.current });
+        }
+        return;
+      }
+
+      setError(null);
+      try {
+        const read = isDesktop
+          ? await readFileText(absPath)
+          : {
+              path: absPath,
+              content: PREVIEW_DOC,
+              mtime_ms: null,
+              content_hash: "preview",
+              byte_len: PREVIEW_DOC.length,
+            };
+
+        const tab: EditorTab = {
+          path: read.path,
+          name: basename(read.path),
+          relPath: relPath ?? relativePathFrom(project?.root_path ?? null, read.path),
+          language: detectLanguageId(read.path),
+          content: read.content,
+          savedContent: read.content,
+          version: 1,
+          diskMtimeMs: read.mtime_ms,
+          diskHash: read.content_hash,
+          externalConflict: false,
+          missingOnDisk: false,
+          dirty: false,
+          saving: false,
+        };
+
+        updateProjectEditor(projectId, (state) => {
+          if (state.tabs.some((item) => item.path === tab.path)) {
+            return { ...state, activePath: tab.path };
+          }
+          return {
+            tabs: [...state.tabs, tab],
+            activePath: tab.path,
+          };
+        });
+
+        if (jump) {
+          jumpNonceRef.current += 1;
+          setJumpTarget({ ...jump, nonce: jumpNonceRef.current });
+        }
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [isDesktop, updateProjectEditor],
+  );
+
+  const handleSelectTab = useCallback(
+    (path: string) => {
+      const projectId = activeProjectIdRef.current;
+      if (!projectId) {
+        return;
+      }
+      updateProjectEditor(projectId, (state) => ({
+        ...state,
+        activePath: path,
+      }));
+    },
+    [updateProjectEditor],
+  );
+
+  const handleCloseTab = useCallback(
+    (path: string) => {
+      const projectId = activeProjectIdRef.current;
+      if (!projectId) {
+        return;
+      }
+      updateProjectEditor(projectId, (state) => {
+        const idx = state.tabs.findIndex((tab) => tab.path === path);
+        if (idx < 0) {
+          return state;
+        }
+        const remaining = state.tabs.filter((tab) => tab.path !== path);
+        let nextActive = state.activePath;
+        if (state.activePath === path) {
+          nextActive = remaining[idx]?.path ?? remaining[idx - 1]?.path ?? null;
+        }
+        return { tabs: remaining, activePath: nextActive };
+      });
+    },
+    [updateProjectEditor],
+  );
+
+  const handleChangeTabContent = useCallback(
+    (path: string, nextContent: string) => {
+      const projectId = activeProjectIdRef.current;
+      if (!projectId) {
+        return;
+      }
+      updateTab(projectId, path, (tab) => ({
+        ...tab,
+        content: nextContent,
+        version: tab.version + 1,
+        dirty: nextContent !== tab.savedContent,
+      }));
+    },
+    [updateTab],
+  );
+
+  const handleSaveTab = useCallback(
+    async (path: string) => {
+      const projectId = activeProjectIdRef.current;
+      if (!isDesktop || !projectId) {
+        return;
+      }
+      const initial = (editorByProjectRef.current[projectId] ?? EMPTY_EDITOR_STATE)
+        .tabs
+        .find((tab) => tab.path === path);
+      if (!initial || initial.saving) {
+        return;
+      }
+
+      const project =
+        projectsRef.current.find((item) => item.id === projectId) ?? null;
+      const startVersion = initial.version;
+      const startContent = initial.content;
+
+      savingPathsRef.current.add(path);
+      updateTab(projectId, path, (tab) => ({ ...tab, saving: true }));
+
+      try {
+        const formatted = await formatDocument(
+          path,
+          initial.language,
+          startContent,
+          project?.root_path ?? null,
+          startVersion,
+        );
+
+        const afterFormat = (
+          editorByProjectRef.current[projectId] ?? EMPTY_EDITOR_STATE
+        ).tabs.find((tab) => tab.path === path);
+        if (!afterFormat) {
+          return;
+        }
+
+        let textToWrite: string;
+        if (afterFormat.version === formatted.version) {
+          textToWrite = formatted.content;
+          if (formatted.warning) {
+            showNotice(formatted.warning);
+          } else if (formatted.formatter_used && formatted.changed) {
+            showNotice(`Formatted with ${formatted.formatter_used}`);
+          } else if (formatted.formatter_used) {
+            showNotice(`Saved (${formatted.formatter_used})`);
+          } else if (formatted.changed) {
+            showNotice("Formatted whitespace");
+          } else {
+            showNotice("Saved");
+          }
+        } else {
+          // Document changed while the external formatter ran: never overwrite newer edits.
+          textToWrite = afterFormat.content;
+          showNotice("Format skipped (edited while formatting)");
+        }
+
+        const meta = await writeFileText(path, textToWrite);
+
+        updateTab(projectId, path, (tab) => {
+          const applyFormatted =
+            afterFormat.version === formatted.version &&
+            tab.version === afterFormat.version;
+          const nextContent = applyFormatted ? textToWrite : tab.content;
+          return {
+            ...tab,
+            content: nextContent,
+            savedContent: textToWrite,
+            dirty: nextContent !== textToWrite,
+            diskMtimeMs: meta.mtime_ms,
+            diskHash: meta.content_hash,
+            externalConflict: false,
+            missingOnDisk: false,
+            saving: false,
+          };
+        });
+      } catch (err) {
+        updateTab(projectId, path, (tab) => ({ ...tab, saving: false }));
+        setError(err instanceof Error ? err.message : String(err));
+      } finally {
+        savingPathsRef.current.delete(path);
+      }
+    },
+    [isDesktop, showNotice, updateTab],
+  );
+
+  const handleReloadTab = useCallback(
+    async (path: string) => {
+      const projectId = activeProjectIdRef.current;
+      if (!isDesktop || !projectId) {
+        return;
+      }
+      try {
+        const read = await readFileText(path);
+        updateTab(projectId, path, (tab) => ({
+          ...tab,
+          content: read.content,
+          savedContent: read.content,
+          version: tab.version + 1,
+          diskMtimeMs: read.mtime_ms,
+          diskHash: read.content_hash,
+          externalConflict: false,
+          missingOnDisk: false,
+          dirty: false,
+        }));
+        showNotice("Reloaded from disk");
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [isDesktop, showNotice, updateTab],
+  );
+
+  const handleKeepMine = useCallback(
+    (path: string) => {
+      const projectId = activeProjectIdRef.current;
+      if (!projectId) {
+        return;
+      }
+      updateTab(projectId, path, (tab) => ({
+        ...tab,
+        externalConflict: false,
+        missingOnDisk: false,
+      }));
+    },
+    [updateTab],
+  );
+
+  const handleOpenSettings = useCallback(async () => {
+    if (!isDesktop) {
+      return;
+    }
+    try {
+      const settingsPath = await ensureSettingsFile();
+      await handleOpenFile(settingsPath, "settings.json");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  }, [handleOpenFile, isDesktop]);
+
+  // Poll open tabs in the active project and on window focus to sync external disk edits.
+  useEffect(() => {
+    if (!isDesktop || !activeProjectId) {
+      return;
+    }
+
+    let stopped = false;
+    const checkDiskChanges = async () => {
+      const projectId = activeProjectIdRef.current;
+      if (!projectId || stopped) {
+        return;
+      }
+      const tabs = (editorByProjectRef.current[projectId] ?? EMPTY_EDITOR_STATE)
+        .tabs;
+      for (const tab of tabs) {
+        if (stopped || savingPathsRef.current.has(tab.path) || tab.saving) {
+          continue;
+        }
+        if (tab.externalConflict && tab.dirty) {
+          continue;
+        }
+        try {
+          const result = await statFileChange(
+            tab.path,
+            tab.diskMtimeMs,
+            tab.diskHash,
+          );
+          if (stopped || savingPathsRef.current.has(tab.path)) {
+            continue;
+          }
+          const latest = (
+            editorByProjectRef.current[projectId] ?? EMPTY_EDITOR_STATE
+          ).tabs.find((item) => item.path === tab.path);
+          if (!latest || latest.saving) {
+            continue;
+          }
+          if (result.kind === "changed") {
+            if (!latest.dirty) {
+              updateTab(projectId, tab.path, (item) => ({
+                ...item,
+                content: result.content,
+                savedContent: result.content,
+                version: item.version + 1,
+                diskMtimeMs: result.mtime_ms,
+                diskHash: result.content_hash,
+                externalConflict: false,
+                missingOnDisk: false,
+                dirty: false,
+              }));
+              showNotice(`Reloaded ${latest.name} from disk`);
+            } else {
+              updateTab(projectId, tab.path, (item) => ({
+                ...item,
+                externalConflict: true,
+                missingOnDisk: false,
+              }));
+            }
+          } else if (result.kind === "missing") {
+            updateTab(projectId, tab.path, (item) => ({
+              ...item,
+              externalConflict: true,
+              missingOnDisk: true,
+            }));
+          }
+        } catch {
+          // Ignore transient stat failures during background polling.
+        }
+      }
+    };
+
+    const onFocus = () => {
+      void checkDiskChanges();
+    };
+    window.addEventListener("focus", onFocus);
+    const timer = window.setInterval(() => {
+      void checkDiskChanges();
+    }, 1500);
+
+    return () => {
+      stopped = true;
+      window.removeEventListener("focus", onFocus);
+      window.clearInterval(timer);
+    };
+  }, [activeProjectId, isDesktop, showNotice, updateTab]);
+
   const handleOpenPath = useCallback(
     async (rawPath: string) => {
       if (!isDesktop) {
@@ -268,6 +720,11 @@ export function App() {
       setError(null);
       try {
         await closeProject(projectId, true);
+        setEditorByProject((prev) => {
+          const next = { ...prev };
+          delete next[projectId];
+          return next;
+        });
         const nextProjects = await refreshStatusAndProjects();
         if (projectId === activeProjectId) {
           await loadProjectTerminals(nextProjects[0] ?? null);
@@ -447,7 +904,14 @@ export function App() {
     scrollOffset,
   ]);
 
-  // Global shortcuts: Mod+1..9 switches projects, Mod+Shift+O opens a project folder.
+  const activeProject =
+    projects.find((project) => project.id === activeProjectId) ?? null;
+  const activeEditorState = activeProjectId
+    ? (editorByProject[activeProjectId] ?? EMPTY_EDITOR_STATE)
+    : EMPTY_EDITOR_STATE;
+
+  // Global shortcuts: Mod+P quick open, Mod+Shift+F search, Mod+S save, Mod+W close tab,
+  // Mod+Shift+O open project folder, Mod+1..9 switch projects.
   useEffect(() => {
     const isMac = isMacPlatform();
     const onKeyDown = (event: KeyboardEvent) => {
@@ -455,7 +919,47 @@ export function App() {
       if (!mod) {
         return;
       }
-      if (event.shiftKey && event.key.toLowerCase() === "o") {
+      const key = event.key.toLowerCase();
+
+      if (key === "p" && !event.shiftKey && !event.altKey) {
+        if (activeProjectIdRef.current) {
+          event.preventDefault();
+          setQuickOpenOpen(true);
+        }
+        return;
+      }
+      if (key === "f" && event.shiftKey && !event.altKey) {
+        event.preventDefault();
+        setSidebarMode("search");
+        setSearchFocusSeq((seq) => seq + 1);
+        return;
+      }
+      if (key === "s" && !event.shiftKey && !event.altKey) {
+        if (event.defaultPrevented) {
+          return;
+        }
+        const projectId = activeProjectIdRef.current;
+        const activePath = projectId
+          ? (editorByProjectRef.current[projectId]?.activePath ?? null)
+          : null;
+        if (activePath) {
+          event.preventDefault();
+          void handleSaveTab(activePath);
+        }
+        return;
+      }
+      if (key === "w" && !event.shiftKey && !event.altKey) {
+        const projectId = activeProjectIdRef.current;
+        const activePath = projectId
+          ? (editorByProjectRef.current[projectId]?.activePath ?? null)
+          : null;
+        if (activePath) {
+          event.preventDefault();
+          handleCloseTab(activePath);
+        }
+        return;
+      }
+      if (event.shiftKey && key === "o") {
         event.preventDefault();
         void handleOpenPicker();
         return;
@@ -472,17 +976,20 @@ export function App() {
 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [handleOpenPicker, handleSelectProject, projects]);
-
-  const activeProject =
-    projects.find((project) => project.id === activeProjectId) ?? null;
+  }, [
+    handleCloseTab,
+    handleOpenPicker,
+    handleSaveTab,
+    handleSelectProject,
+    projects,
+  ]);
 
   return (
     <div className="app-shell">
       {!isDesktop ? (
         <div className="preview-banner" role="note">
-          Opened outside Tauri — live <code>bare-server</code> IPC controls and
-          persistent PTY terminals run in the desktop shell.
+          Opened outside Tauri — live <code>bare-server</code> IPC controls,
+          filesystem I/O, and persistent PTY terminals run in the desktop shell.
         </div>
       ) : null}
 
@@ -490,6 +997,10 @@ export function App() {
         <ProjectSidebar
           projects={projects}
           activeProjectId={activeProjectId}
+          activeProjectRoot={activeProject?.root_path ?? null}
+          activeFilePath={activeEditorState.activePath}
+          sidebarMode={sidebarMode}
+          searchFocusSeq={searchFocusSeq}
           pathFormOpen={pathFormOpen}
           isDesktop={isDesktop}
           busy={busy}
@@ -498,41 +1009,36 @@ export function App() {
           onTogglePathForm={setPathFormOpen}
           onOpenPath={handleOpenPath}
           onCloseProject={(id) => void handleCloseProject(id)}
+          onSidebarModeChange={(mode) => {
+            setSidebarMode(mode);
+            if (mode === "search") {
+              setSearchFocusSeq((seq) => seq + 1);
+            }
+          }}
+          onOpenFile={(absPath, relPath) => void handleOpenFile(absPath, relPath)}
+          onOpenMatch={(absPath, relPath, line, col) =>
+            void handleOpenFile(absPath, relPath, { line, col })
+          }
         />
 
         <div className="main-column">
-          <main className="editor-pane" aria-label="Editor">
-            <div className="pane-header">
-              <span className="pane-title">
-                {activeProject ? `Editor · ${activeProject.name}` : "Editor"}
-              </span>
-              <span className="pane-badge">Step 2</span>
-            </div>
-            <div className="editor-empty">
-              <div className="editor-card">
-                <h1 className="brand-mark">
-                  {activeProject ? activeProject.name : "bare"}
-                </h1>
-                {activeProject ? (
-                  <p className="editor-path">{activeProject.root_path}</p>
-                ) : (
-                  <p className="lead-copy">
-                    Minimalist, macOS-first code editor with persistent daemon
-                    terminals and declarative-only plugins.
-                  </p>
-                )}
-                <ul className="milestone-list">
-                  <li>Zero AI, zero telemetry, zero scripting plugin host</li>
-                  <li>CodeMirror 6 editor with tabs and multi-cursor</li>
-                  <li>
-                    <code>Mod+P</code> quick open and <code>.gitignore</code>-aware
-                    search
-                  </li>
-                  <li>External CLI format-on-save with LSP fallback</li>
-                </ul>
-              </div>
-            </div>
-          </main>
+          <EditorPanel
+            projectName={activeProject?.name ?? null}
+            projectRoot={activeProject?.root_path ?? null}
+            tabs={activeEditorState.tabs}
+            activePath={activeEditorState.activePath}
+            jumpTarget={jumpTarget}
+            notice={editorNotice}
+            isDesktop={isDesktop}
+            onSelectTab={handleSelectTab}
+            onCloseTab={handleCloseTab}
+            onChangeContent={handleChangeTabContent}
+            onSaveTab={(path) => void handleSaveTab(path)}
+            onReloadTab={(path) => void handleReloadTab(path)}
+            onKeepMine={handleKeepMine}
+            onOpenQuickOpen={() => setQuickOpenOpen(true)}
+            onOpenSettings={() => void handleOpenSettings()}
+          />
 
           <TerminalPanel
             projectName={activeProject?.name ?? null}
@@ -559,6 +1065,14 @@ export function App() {
         error={error}
         onPing={() => void handlePing()}
         onRefresh={() => void handleRefresh()}
+      />
+
+      <QuickOpenDialog
+        open={quickOpenOpen}
+        projectRoot={activeProject?.root_path ?? null}
+        isDesktop={isDesktop}
+        onClose={() => setQuickOpenOpen(false)}
+        onSelectFile={(absPath, relPath) => void handleOpenFile(absPath, relPath)}
       />
     </div>
   );

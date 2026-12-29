@@ -72,10 +72,10 @@ Every formatting pass is guarded by a document version check so slow runs never 
 - [x] Acceptance: switch between 2-3 live projects without killing shells; quit and reopen GUI and restore running terminal screens intact.
 
 ### Step 2 — Editor Core & Project Navigation
-- [ ] `.gitignore`-aware file tree sidebar (`ignore`).
-- [ ] `Mod+P` quick open and project-wide text search (`ignore`).
-- [ ] CodeMirror 6 editor with tabs, multi-cursor, basic highlighting, save, and external disk change sync.
-- [ ] User-configured external CLI (`stdin -> stdout`) format-on-save with document version guard, `trimTrailingWhitespace`, and `insertFinalNewline` (plugin and LSP layers added in Step 3).
+- [x] `.gitignore`-aware file tree sidebar (`ignore`).
+- [x] `Mod+P` quick open and project-wide text search (`ignore`).
+- [x] CodeMirror 6 editor with tabs, multi-cursor, basic highlighting, save, and external disk change sync.
+- [x] User-configured external CLI (`stdin -> stdout`) format-on-save with document version guard, `trimTrailingWhitespace`, and `insertFinalNewline` (plugin and LSP layers added in Step 3).
 
 ### Step 3 — Declarative Plugins & Unified LSP Client
 - [ ] Load declarative `Theme` JSON plugins from `~/.config/bare/plugins/themes/`.
@@ -90,14 +90,15 @@ Every formatting pass is guarded by a document version check so slow runs never 
 
 ## 6. Current Status / Agent Handoff
 
-- **Current step:** Step 1 complete — ready for Step 2.
-- **Last commit:** `feat(desktop): add multi-project switcher and hand-rolled Canvas terminal`.
-- **Completed:** Completed all three linear Step 1 commits on `main`: (1) `c869a19` — `feat(protocol): add project and terminal session IPC messages` (`ProjectInfo`, `TerminalInfo`, typed `TerminalColor`, RLE `TerminalSpan`/`TerminalLine`/`TerminalSnapshot`, `SubscribeTerminal`, 4 MiB cap, blocking helpers, and round-trip tests); (2) `3bc775c` — `feat(server,cli): implement async bare-server with persistent portable-pty terminals` (`tokio` + `interprocess::local_socket::tokio` + `portable-pty` + `vt100` with ~2000-line scrollback, OSC 7 `cwd` tracking, `directories`-backed project registry, ~16ms coalesced streaming, `bare projects`/`bare open`, and multi-project/reconnect integration tests); (3) `feat(desktop): add multi-project switcher and hand-rolled Canvas terminal` (Tauri v2 commands with `tauri-plugin-dialog` picker and single cancellable `subscribe_terminal` event task, `src/lib/bareApi.ts` with browser-preview fallback, `ProjectSidebar.tsx` with `Mod+1..9` and `Mod+Shift+O`, hand-rolled HiDPI `TerminalCanvas.tsx` with ANSI 16/256/RGB, bold/italic/underline/inverse, IME `compositionend`, paste, scrollback, and `ResizeObserver`, `TerminalPanel.tsx` tabs, and 3-pane `App.tsx`).
-- **Verified checks (Step 1, Commit 3):**
-  - `cargo test --workspace` — passed (6 `bare-protocol` unit tests, 2 `bare-server` `vt` unit tests, 2 `ipc_lifecycle` integration tests, 2 `terminals` PTY integration tests; 0 failed).
+- **Current step:** Step 2 complete — ready for Step 3.
+- **Last commit:** `feat(editor): add CodeMirror 6 editor, file tree, quick open, and search UI` (following `553e3ba` `feat(desktop): add gitignore-aware workspace, search, and CLI formatter backend` and `4ec54d9` `fix(terminal): keep Canvas input focused and answer VT device queries`).
+- **Completed:**
+  - Step 2 backend (`553e3ba`): `src-tauri/src/workspace.rs` (`.gitignore`-aware `list_directory`, `list_project_files`, `search_project_text`, `read_file_text`, `write_file_text`, and `stat_file_change` with FNV-1a content fingerprint and `.git` exclusion) and `src-tauri/src/formatter.rs` (`~/.config/bare/settings.json` loader/creator, CRLF-preserving whitespace hygiene, and `tokio::process` external CLI `stdin -> stdout` formatter with `{file}` placeholder and `timeout_ms` enforcement), wired as Tauri commands in `src-tauri/src/lib.rs`.
+  - Step 2 frontend (`feat(editor): ...`): CodeMirror 6 packages installed, `src/lib/languages.ts` language detection/extensions, `CodeMirrorEditor.tsx` (per-tab preserved `EditorState`, multi-cursor `Mod+D` / `Alt+Click`, custom light/dark `HighlightStyle`, programmatic sync annotation, `Mod+S` save), `EditorPanel.tsx` (tabs, dirty/conflict indicators, inline disk conflict banner, notice pill, Settings button), `FileTree.tsx`, `ProjectSearch.tsx` (`Mod+Shift+F`), `QuickOpenDialog.tsx` (`Mod+P` native `<dialog closedby="any">` with WKWebView light-dismiss fallback), updated `ProjectSidebar.tsx` (`Files`/`Search` split), and `App.tsx` (per-project editor tabs, document version-guarded format-on-save, and window-focus + 1.5s external disk change polling).
+- **Verified checks (Step 2):**
+  - `cargo test --workspace` — passed (6 `bare-protocol`, 3 `bare-server` unit, 2 `ipc_lifecycle`, 3 `terminals`, 5 `bare-desktop` unit tests; 0 failed).
   - `cargo clippy --workspace --all-targets -- -D warnings` — passed cleanly.
-  - `pnpm exec tsc --noEmit && pnpm build` — passed cleanly (`dist/index.html` 0.44 kB, CSS 11.97 kB, JS 239.36 kB, built in 76ms).
-  - `cargo build --workspace` — passed cleanly (built `target/debug/bare`, `target/debug/bare-server`, `target/debug/bare-desktop`).
-  - Isolated CLI smoke test (`BARE_SOCKET=/tmp/bare-step1-smoke-50509.sock`) — `bare open /Users/fuhanxi/code/bare`, `bare projects`, `bare status --json` (`project_count: 1`, `terminal_count: 1`, PID 50514), and `bare server stop` succeeded; socket file and sidecar removed and zero `bare-server` processes remained.
-- **Known notes:** `src-tauri/icons/icon.png` is a valid 64x64 8-bit RGBA placeholder icon; `src-tauri/gen/schemas/` is generated at build time and gitignored. Isolated `BARE_SOCKET` daemons store project metadata in `<socket_path>.projects.json` so tests and smoke checks do not touch the user's real registry. Installed toolchain: `rustc 1.100.1`, `cargo 1.100.1`, `node v26.15.1`, `pnpm 12.31.0`.
-- **Exact next step:** Begin Step 2 — build `.gitignore`-aware file tree sidebar (`ignore`), `Mod+P` quick open and project-wide text search (`ignore`), CodeMirror 6 editor with tabs/multi-cursor/save/external disk change sync replacing the center Editor placeholder in `src/App.tsx`, and user-configured external CLI (`stdin -> stdout`) format-on-save with document version guard, `trimTrailingWhitespace`, and `insertFinalNewline`.
+  - `pnpm build` (`tsc --noEmit && vite build`) — passed cleanly (`dist/index.html` 0.44 kB, CSS 18.57 kB, JS 954.80 kB, built in 99ms).
+  - `cargo build --workspace` — passed cleanly (built `bare`, `bare-server`, `bare-desktop`).
+- **Known notes:** `src-tauri/icons/icon.png` is a valid 64x64 8-bit RGBA placeholder icon; `src-tauri/gen/schemas/` is generated at build time and gitignored. Isolated `BARE_SOCKET` daemons store project metadata in `<socket_path>.projects.json` so tests and smoke checks do not touch the user's real registry.
+- **Exact next step:** Begin Step 3 — load declarative `Theme` JSON plugins (`~/.config/bare/plugins/themes/`), declarative `LSP` `[lsp]` manifests (`~/.config/bare/plugins/languages/`), declarative `Formatter` `[formatter]` manifests (`~/.config/bare/plugins/formatters/` and combined language `plugin.toml`), and implement the unified Rust LSP client supporting completion, hover, go-to-definition, diagnostics, and `textDocument/formatting` fallback under the strict format-on-save precedence (user config override > `Formatter` plugin > LSP fallback).

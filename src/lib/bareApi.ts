@@ -184,6 +184,178 @@ export function listenTerminalSnapshots(
   });
 }
 
+export interface FileEntry {
+  name: string;
+  rel_path: string;
+  abs_path: string;
+  is_dir: boolean;
+}
+
+export interface ProjectFile {
+  name: string;
+  rel_path: string;
+  abs_path: string;
+}
+
+export interface SearchMatch {
+  rel_path: string;
+  abs_path: string;
+  line: number;
+  col: number;
+  line_text: string;
+  match_start: number;
+  match_len: number;
+}
+
+export interface SearchResponse {
+  matches: SearchMatch[];
+  truncated: boolean;
+  files_searched: number;
+}
+
+export interface FileReadResult {
+  path: string;
+  content: string;
+  mtime_ms: number | null;
+  content_hash: string;
+  byte_len: number;
+}
+
+export interface FileMeta {
+  mtime_ms: number | null;
+  content_hash: string;
+  byte_len: number;
+}
+
+export type FileChangeStatus =
+  | { kind: "unchanged" }
+  | { kind: "missing" }
+  | {
+      kind: "changed";
+      content: string;
+      mtime_ms: number | null;
+      content_hash: string;
+      byte_len: number;
+    };
+
+export interface FormatterConfig {
+  command: string;
+  args: string[];
+  timeoutMs: number;
+}
+
+export interface EditorSettings {
+  formatOnSave: boolean;
+  trimTrailingWhitespace: boolean;
+  insertFinalNewline: boolean;
+  formatters: Record<string, FormatterConfig>;
+}
+
+export interface FormatResult {
+  version: number;
+  content: string;
+  changed: boolean;
+  formatter_used: string | null;
+  warning: string | null;
+}
+
+export function listDirectory(
+  rootPath: string,
+  relPath: string,
+): Promise<FileEntry[]> {
+  return invoke<FileEntry[]>("list_directory", { rootPath, relPath });
+}
+
+export function listProjectFiles(
+  rootPath: string,
+  limit?: number,
+): Promise<ProjectFile[]> {
+  return invoke<ProjectFile[]>("list_project_files", {
+    rootPath,
+    limit: limit ?? null,
+  });
+}
+
+export function searchProjectText(
+  rootPath: string,
+  query: string,
+  caseSensitive = false,
+  maxResults?: number,
+): Promise<SearchResponse> {
+  return invoke<SearchResponse>("search_project_text", {
+    rootPath,
+    query,
+    caseSensitive,
+    maxResults: maxResults ?? null,
+  });
+}
+
+export function readFileText(path: string): Promise<FileReadResult> {
+  return invoke<FileReadResult>("read_file_text", { path });
+}
+
+export function writeFileText(
+  path: string,
+  content: string,
+): Promise<FileMeta> {
+  return invoke<FileMeta>("write_file_text", { path, content });
+}
+
+export function statFileChange(
+  path: string,
+  knownMtimeMs: number | null,
+  knownHash: string | null,
+): Promise<FileChangeStatus> {
+  return invoke<FileChangeStatus>("stat_file_change", {
+    path,
+    knownMtimeMs,
+    knownHash,
+  });
+}
+
+export function getEditorSettings(): Promise<EditorSettings> {
+  return invoke<EditorSettings>("get_editor_settings");
+}
+
+export function ensureSettingsFile(): Promise<string> {
+  return invoke<string>("ensure_settings_file");
+}
+
+export function formatDocument(
+  path: string,
+  language: string,
+  content: string,
+  projectRoot: string | null,
+  version: number,
+): Promise<FormatResult> {
+  return invoke<FormatResult>("format_document", {
+    path,
+    language,
+    content,
+    projectRoot,
+    version,
+  });
+}
+
+export const PREVIEW_FILES: ProjectFile[] = [
+  {
+    name: "PRD.md",
+    rel_path: "PRD.md",
+    abs_path: "/Users/dev/code/bare/PRD.md",
+  },
+  {
+    name: "App.tsx",
+    rel_path: "src/App.tsx",
+    abs_path: "/Users/dev/code/bare/src/App.tsx",
+  },
+];
+
+export const PREVIEW_DOC = `// bare browser preview — open in Tauri for live filesystem I/O.
+export function greet(name: string): string {
+  return \`hello, \${name}\`;
+}
+`;
+
 export function formatUptime(ms: number): string {
   const totalSeconds = Math.floor(ms / 1000);
   const hours = Math.floor(totalSeconds / 3600);
