@@ -27,7 +27,6 @@ import {
   type Text,
 } from "@codemirror/state";
 import {
-  crosshairCursor,
   Decoration,
   type DecorationSet,
   drawSelection,
@@ -36,7 +35,6 @@ import {
   highlightActiveLineGutter,
   keymap,
   lineNumbers,
-  rectangularSelection,
 } from "@codemirror/view";
 import { tags as t } from "@lezer/highlight";
 import { useEffect, useRef, useState } from "react";
@@ -253,7 +251,7 @@ function posToLsp(view: EditorView, pos: number): { line: number; col: number } 
 
 /**
  * CodeMirror 6 wrapper preserving per-tab `EditorState`, declarative theme support,
- * multi-cursor editing (`Alt+Click` / `Mod+D`), and navigation-only LSP (`F12` / `Shift+F12`).
+ * multi-cursor editing (`Mod+D`), and navigation-only LSP (`F12` / `Shift+F12`).
  */
 export function CodeMirrorEditor({
   tabId,
@@ -466,11 +464,7 @@ export function CodeMirrorEditor({
       history(),
       drawSelection(),
       EditorState.allowMultipleSelections.of(true),
-      rectangularSelection(),
-      crosshairCursor(),
       defLinkField,
-      // Alt+Click adds extra cursors; Mod+Click triggers LSP Go-to-Definition.
-      EditorView.clickAddsSelectionRange.of((event) => event.altKey),
       EditorView.domEventHandlers({
         mousemove(event, view) {
           const coords = { x: event.clientX, y: event.clientY };

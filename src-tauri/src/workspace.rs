@@ -3,7 +3,6 @@
 use std::cmp::Ordering;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
-use std::time::UNIX_EPOCH;
 
 use ignore::WalkBuilder;
 use serde::Serialize;
@@ -51,29 +50,6 @@ pub struct SearchResponse {
 pub struct FileReadResult {
     pub path: String,
     pub content: String,
-    pub mtime_ms: Option<u64>,
-    pub content_hash: String,
-    pub byte_len: u64,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct FileMeta {
-    pub mtime_ms: Option<u64>,
-    pub content_hash: String,
-    pub byte_len: u64,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum FileChangeStatus {
-    Unchanged,
-    Missing,
-    Changed {
-        content: String,
-        mtime_ms: Option<u64>,
-        content_hash: String,
-        byte_len: u64,
-    },
 }
 
 fn new_walker(path: &Path) -> WalkBuilder {
@@ -337,23 +313,7 @@ fn truncate_line(line: &str, max_chars: usize) -> String {
     }
 }
 
-fn metadata_mtime_ms(meta: &fs::Metadata) -> Option<u64> {
-    let modified = meta.modified().ok()?;
-    let duration = modified.duration_since(UNIX_EPOCH).ok()?;
-    u64::try_from(duration.as_millis()).ok()
-}
-
-/// Computes a fast deterministic 64-bit FNV-1a + length content fingerprint.
-pub fn compute_content_hash(bytes: &[u8]) -> String {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for &byte in bytes {
-        hash ^= u64::from(byte);
-        hash = hash.wrapping_mul(0x0100_0000_01b3);
-    }
-    format!("{hash:016x}:{:x}", bytes.len())
-}
-
-fn read_text_bytes(path: &Path) -> Result<(Vec<u8>, Option<u64>), String> {
+fn read_text_bytes(path: &Path) -> Result<Vec<u8>, String> {
     let meta = fs::metadata(path).map_err(|err| format!("failed to stat {}: {err}", path.display()))?;
     if !meta.is_file() {
         return Err(format!("not a regular file: {}", path.display()));
@@ -369,75 +329,25 @@ fn read_text_bytes(path: &Path) -> Result<(Vec<u8>, Option<u64>), String> {
     if bytes.contains(&0) {
         return Err(format!("binary file is not supported: {}", path.display()));
     }
-    Ok((bytes, metadata_mtime_ms(&meta)))
+    Ok(bytes)
 }
 
-/// Reads a UTF-8 text file along with its modification timestamp and content fingerprint.
+/// Reads a UTF-8 text file from disk.
 pub fn read_file_text(path: &str) -> Result<FileReadResult, String> {
     let file_path = Path::new(path);
-    let (bytes, mtime_ms) = read_text_bytes(file_path)?;
-    let byte_len = bytes.len() as u64;
-    let content_hash = compute_content_hash(&bytes);
+    let bytes = read_text_bytes(file_path)?;
     let content = String::from_utf8(bytes)
         .map_err(|err| format!("file is not valid UTF-8 ({path}): {err}"))?;
 
     Ok(FileReadResult {
         path: file_path.display().to_string(),
         content,
-        mtime_ms,
-        content_hash,
-        byte_len,
     })
 }
 
-/// Writes UTF-8 text to disk and returns the updated file metadata.
-pub fn write_file_text(path: &str, content: &str) -> Result<FileMeta, String> {
-    let file_path = Path::new(path);
-    let bytes = content.as_bytes();
-    fs::write(file_path, bytes).map_err(|err| format!("failed to write {path}: {err}"))?;
-    let mtime_ms = fs::metadata(file_path).ok().and_then(|meta| metadata_mtime_ms(&meta));
-    Ok(FileMeta {
-        mtime_ms,
-        content_hash: compute_content_hash(bytes),
-        byte_len: bytes.len() as u64,
-    })
-}
-
-/// Checks whether a file changed on disk compared to the editor's last known mtime and hash.
-pub fn stat_file_change(
-    path: &str,
-    known_mtime_ms: Option<u64>,
-    known_hash: Option<&str>,
-) -> Result<FileChangeStatus, String> {
-    let file_path = Path::new(path);
-    let meta = match fs::metadata(file_path) {
-        Ok(meta) => meta,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(FileChangeStatus::Missing);
-        }
-        Err(err) => return Err(format!("failed to stat {path}: {err}")),
-    };
-
-    let current_mtime = metadata_mtime_ms(&meta);
-    if known_mtime_ms.is_some() && current_mtime == known_mtime_ms {
-        return Ok(FileChangeStatus::Unchanged);
-    }
-
-    let (bytes, mtime_ms) = read_text_bytes(file_path)?;
-    let byte_len = bytes.len() as u64;
-    let content_hash = compute_content_hash(&bytes);
-    if known_hash == Some(content_hash.as_str()) {
-        return Ok(FileChangeStatus::Unchanged);
-    }
-
-    let content = String::from_utf8(bytes)
-        .map_err(|err| format!("file is not valid UTF-8 ({path}): {err}"))?;
-    Ok(FileChangeStatus::Changed {
-        content,
-        mtime_ms,
-        content_hash,
-        byte_len,
-    })
+/// Writes UTF-8 text to disk.
+pub fn write_file_text(path: &str, content: &str) -> Result<(), String> {
+    fs::write(path, content.as_bytes()).map_err(|err| format!("failed to write {path}: {err}"))
 }
 
 #[cfg(test)]
@@ -521,39 +431,17 @@ mod tests {
     }
 
     #[test]
-    fn reads_writes_and_detects_external_changes_and_deletion() {
+    fn reads_and_writes_text_files() {
         let dir = TempDir::new("sync");
         let file = dir.path().join("note.txt");
         let file_str = file.display().to_string();
 
-        let meta = write_file_text(&file_str, "hello\n").expect("write initial");
+        write_file_text(&file_str, "hello\n").expect("write initial");
         let read = read_file_text(&file_str).expect("read initial");
         assert_eq!(read.content, "hello\n");
-        assert_eq!(read.content_hash, meta.content_hash);
 
-        let unchanged = stat_file_change(&file_str, read.mtime_ms, Some(&read.content_hash))
-            .expect("stat unchanged");
-        assert!(matches!(unchanged, FileChangeStatus::Unchanged));
-
-        // Force hash comparison by passing no known mtime and verify identical bytes stay unchanged.
-        let same_hash =
-            stat_file_change(&file_str, None, Some(&read.content_hash)).expect("stat same hash");
-        assert!(matches!(same_hash, FileChangeStatus::Unchanged));
-
-        // Mutate externally and verify `Changed` reports the new text.
-        fs::write(&file, "externally updated\n").expect("external write");
-        let changed = stat_file_change(&file_str, None, Some(&read.content_hash))
-            .expect("stat changed");
-        match changed {
-            FileChangeStatus::Changed { content, .. } => {
-                assert_eq!(content, "externally updated\n");
-            }
-            other => panic!("expected Changed, got {other:?}"),
-        }
-
-        fs::remove_file(&file).expect("remove file");
-        let missing = stat_file_change(&file_str, None, Some(&read.content_hash))
-            .expect("stat missing");
-        assert!(matches!(missing, FileChangeStatus::Missing));
+        let binary = dir.path().join("bin.dat");
+        fs::write(&binary, b"abc\0def").expect("write binary");
+        assert!(read_file_text(&binary.display().to_string()).is_err());
     }
 }

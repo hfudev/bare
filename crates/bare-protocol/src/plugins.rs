@@ -106,7 +106,6 @@ languages = ["python"]
 extensions = ["py", "pyi"]
 command = "ruff"
 args = ["format", "--stdin-filename", "{file}", "-"]
-fix_args = ["check", "--fix", "--stdin-filename", "{file}", "-"]
 timeout_ms = 5000
 "#,
     },
@@ -590,7 +589,7 @@ fn install_from_url(config_root: &Path, url: &str) -> Result<InstallResult, Stri
     })
 }
 
-/// Removes an installed language, formatter, or theme plugin by ID.
+/// Removes an installed language or theme plugin by ID.
 pub fn remove_plugin_in(config_root: &Path, id: &str) -> Result<bool, String> {
     let trimmed = id.trim();
     if trimmed.is_empty() || trimmed.contains(['/', '\\']) || trimmed == "." || trimmed == ".." {
@@ -600,15 +599,11 @@ pub fn remove_plugin_in(config_root: &Path, id: &str) -> Result<bool, String> {
     let plugins_root = plugins_dir_in(config_root);
     let mut removed = false;
 
-    for dir in [
-        plugins_root.join("languages").join(trimmed),
-        plugins_root.join("formatters").join(trimmed),
-    ] {
-        if dir.is_dir() {
-            fs::remove_dir_all(&dir)
-                .map_err(|err| format!("failed to remove {}: {err}", dir.display()))?;
-            removed = true;
-        }
+    let lang_dir = plugins_root.join("languages").join(trimmed);
+    if lang_dir.is_dir() {
+        fs::remove_dir_all(&lang_dir)
+            .map_err(|err| format!("failed to remove {}: {err}", lang_dir.display()))?;
+        removed = true;
     }
 
     let theme_path = plugins_root.join("themes").join(format!("{trimmed}.json"));

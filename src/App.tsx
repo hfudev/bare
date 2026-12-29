@@ -43,7 +43,6 @@ import {
   sendTerminalInput,
   setActiveTerminal,
   setEditorTheme,
-  statFileChange,
   subscribeTerminal,
   type TerminalInfo,
   type TerminalSnapshot,
@@ -371,10 +370,6 @@ export function App() {
           content: read.content,
           savedContent: read.content,
           version: 1,
-          diskMtimeMs: read.mtime_ms,
-          diskHash: read.content_hash,
-          externalConflict: false,
-          missingOnDisk: false,
           dirty: false,
           saving: false,
         };
@@ -542,7 +537,7 @@ export function App() {
           showNotice("Format skipped (edited while formatting)");
         }
 
-        const meta = await writeFileText(path, textToWrite);
+        await writeFileText(path, textToWrite);
         void lspDidSave(path, textToWrite).catch(() => {});
 
         updateTab(projectId, path, (tab) => {
@@ -555,10 +550,6 @@ export function App() {
             content: nextContent,
             savedContent: textToWrite,
             dirty: nextContent !== textToWrite,
-            diskMtimeMs: meta.mtime_ms,
-            diskHash: meta.content_hash,
-            externalConflict: false,
-            missingOnDisk: false,
             saving: false,
           };
         });
@@ -570,48 +561,6 @@ export function App() {
       }
     },
     [showNotice, updateTab],
-  );
-
-  const handleReloadTab = useCallback(
-    async (path: string) => {
-      const projectId = activeProjectIdRef.current;
-      if (!projectId) {
-        return;
-      }
-      try {
-        const read = await readFileText(path);
-        updateTab(projectId, path, (tab) => ({
-          ...tab,
-          content: read.content,
-          savedContent: read.content,
-          version: tab.version + 1,
-          diskMtimeMs: read.mtime_ms,
-          diskHash: read.content_hash,
-          externalConflict: false,
-          missingOnDisk: false,
-          dirty: false,
-        }));
-        showNotice("Reloaded from disk");
-      } catch (err) {
-        setError(errorMessage(err));
-      }
-    },
-    [showNotice, updateTab],
-  );
-
-  const handleKeepMine = useCallback(
-    (path: string) => {
-      const projectId = activeProjectIdRef.current;
-      if (!projectId) {
-        return;
-      }
-      updateTab(projectId, path, (tab) => ({
-        ...tab,
-        externalConflict: false,
-        missingOnDisk: false,
-      }));
-    },
-    [updateTab],
   );
 
   const handleOpenSettings = useCallback(async () => {
@@ -685,88 +634,71 @@ export function App() {
     [showNotice],
   );
 
-  // Poll open tabs in the active project and on window focus to sync external disk edits.
+  // Silently reload unmodified open tabs when the window regains focus.
   useEffect(() => {
     if (!activeProjectId) {
       return;
     }
 
     let stopped = false;
-    const checkDiskChanges = async () => {
+    const reloadCleanTabs = async () => {
       const projectId = activeProjectIdRef.current;
       if (!projectId || stopped) {
         return;
       }
+      const project =
+        projectsRef.current.find((item) => item.id === projectId) ?? null;
       const tabs = (editorByProjectRef.current[projectId] ?? EMPTY_EDITOR_STATE)
         .tabs;
       for (const tab of tabs) {
-        if (stopped || savingPathsRef.current.has(tab.path) || tab.saving) {
-          continue;
-        }
-        if (tab.externalConflict && tab.dirty) {
+        if (
+          stopped ||
+          tab.dirty ||
+          tab.saving ||
+          savingPathsRef.current.has(tab.path)
+        ) {
           continue;
         }
         try {
-          const result = await statFileChange(
-            tab.path,
-            tab.diskMtimeMs,
-            tab.diskHash,
-          );
+          const read = await readFileText(tab.path);
           if (stopped || savingPathsRef.current.has(tab.path)) {
             continue;
           }
           const latest = (
             editorByProjectRef.current[projectId] ?? EMPTY_EDITOR_STATE
           ).tabs.find((item) => item.path === tab.path);
-          if (!latest || latest.saving) {
+          if (!latest || latest.dirty || latest.saving) {
             continue;
           }
-          if (result.kind === "changed") {
-            if (!latest.dirty) {
-              updateTab(projectId, tab.path, (item) => ({
-                ...item,
-                content: result.content,
-                savedContent: result.content,
-                version: item.version + 1,
-                diskMtimeMs: result.mtime_ms,
-                diskHash: result.content_hash,
-                externalConflict: false,
-                missingOnDisk: false,
-                dirty: false,
-              }));
-              showNotice(`Reloaded ${latest.name} from disk`);
-            } else {
-              updateTab(projectId, tab.path, (item) => ({
-                ...item,
-                externalConflict: true,
-                missingOnDisk: false,
-              }));
-            }
-          } else if (result.kind === "missing") {
+          if (read.content !== latest.content) {
             updateTab(projectId, tab.path, (item) => ({
               ...item,
-              externalConflict: true,
-              missingOnDisk: true,
+              content: read.content,
+              savedContent: read.content,
+              version: item.version + 1,
+              dirty: false,
             }));
+            void lspDidChange(
+              tab.path,
+              latest.language,
+              read.content,
+              project?.root_path ?? null,
+            ).catch(() => {});
+            showNotice(`Reloaded ${latest.name} from disk`);
           }
         } catch {
-          // Ignore transient stat failures during background polling.
+          // Ignore deleted or unreadable files during focus refresh.
         }
       }
     };
 
     const onFocus = () => {
-      void checkDiskChanges();
+      void reloadCleanTabs();
     };
     window.addEventListener("focus", onFocus);
-    const timer = window.setInterval(() => {
-      void checkDiskChanges();
-    }, 1500);
-
     return () => {
       stopped = true;
       window.removeEventListener("focus", onFocus);
-      window.clearInterval(timer);
     };
   }, [activeProjectId, showNotice, updateTab]);
 
@@ -1173,10 +1105,6 @@ export function App() {
             onCloseTab={handleCloseTab}
             onChangeContent={handleChangeTabContent}
             onSaveTab={(path) => void handleSaveTab(path)}
-            onReloadTab={(path) => void handleReloadTab(path)}
-            onKeepMine={handleKeepMine}
-            onOpenQuickOpen={() => setQuickOpenOpen(true)}
-            onOpenSettings={() => void handleOpenSettings()}
             onSelectTheme={(id) => void handleSelectTheme(id)}
             onOpenPlugins={() => setPluginsOpen(true)}
             onGotoLocation={handleGotoLocation}

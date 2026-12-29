@@ -32,7 +32,7 @@ Plugins live under `~/.config/bare/plugins/` and are strictly limited to three d
 
 - **Theme plugin** (`~/.config/bare/plugins/themes/*.json`): pure JSON palette and token color definitions, optionally compatible with VS Code `colors` and `tokenColors` keys.
 - **LSP plugin** (`~/.config/bare/plugins/languages/<name>/plugin.toml`): declarative `[lsp]` block declaring language IDs/extensions, `command`, `args`, `initialization_options`, `root_markers`, and env/venv lookup.
-- **Formatter plugin** (`~/.config/bare/plugins/formatters/<name>/plugin.toml`, or combined inside a language plugin's `plugin.toml`): ultra-simple declarative `[formatter]` block with `languages` / `extensions`, `command`, `args` (supporting a `{file}` placeholder), optional `fix_args`, and optional `timeout_ms` (default `5000`). Uses a fixed `stdin -> stdout` contract only — no temp-file modes, no custom scripts, and no lifecycle hooks.
+- **Formatter plugin** (`~/.config/bare/plugins/languages/<name>/plugin.toml`): ultra-simple declarative `[formatter]` block with `languages` / `extensions`, `command`, `args` (supporting a `{file}` placeholder), and optional `timeout_ms` (default `5000`). Uses a fixed single-pass `stdin -> stdout` contract only — no temp-file modes, no custom scripts, and no lifecycle hooks.
 
 ```toml
 [formatter]
@@ -40,7 +40,6 @@ languages = ["python"]
 extensions = ["py"]
 command = "ruff"
 args = ["format", "--stdin-filename", "{file}", "-"]
-fix_args = ["check", "--fix", "--stdin-filename", "{file}", "-"] # optional
 timeout_ms = 5000 # optional (default 5000)
 ```
 
@@ -79,7 +78,7 @@ Every formatting pass is guarded by a document version check so slow runs never 
 ### Step 3 — Declarative Plugins & Unified LSP Client
 - [x] Load declarative `Theme` JSON plugins from `~/.config/bare/plugins/themes/`.
 - [x] Load declarative `LSP` `[lsp]` manifests (plus optional syntax grammar) from `~/.config/bare/plugins/languages/`.
-- [x] Load declarative `Formatter` `[formatter]` manifests from `~/.config/bare/plugins/formatters/` and combined language `plugin.toml` files, wired into format-on-save precedence (user config override > `Formatter` plugin > LSP fallback) with document version guard and `timeout_ms`.
+- [x] Load declarative `Formatter` `[formatter]` manifests from `~/.config/bare/plugins/languages/*/plugin.toml`, wired into 2-tier format-on-save precedence (user config override > `Formatter` plugin) with document version guard and `timeout_ms`.
 - [x] Implement unified Rust LSP client supporting completion, hover, go-to-definition, diagnostics, and `textDocument/formatting` fallback.
 
 ### Step 4 — CLI Handoff, Keymap Polish & Bundling

@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 
-use crate::plugins::{FormatterPlugin, PluginRegistry};
+use crate::plugins::PluginRegistry;
 
 const DEFAULT_TIMEOUT_MS: u64 = 5_000;
 
@@ -46,8 +46,6 @@ pub struct EditorSettings {
     #[serde(default = "default_true")]
     pub insert_final_newline: bool,
     #[serde(default)]
-    pub fix_on_save: bool,
-    #[serde(default)]
     pub theme: Option<String>,
     #[serde(default)]
     pub formatters: BTreeMap<String, FormatterConfig>,
@@ -59,7 +57,6 @@ impl Default for EditorSettings {
             format_on_save: true,
             trim_trailing_whitespace: true,
             insert_final_newline: true,
-            fix_on_save: false,
             theme: None,
             formatters: BTreeMap::new(),
         }
@@ -291,36 +288,6 @@ async fn run_cli_pass(
         .map_err(|_| format!("'{command}' timed out after {timeout_ms}ms"))?
 }
 
-async fn run_plugin_formatter(
-    plugin: &FormatterPlugin,
-    fix_on_save: bool,
-    file_path: &str,
-    project_root: Option<&str>,
-    input: &str,
-) -> Result<String, String> {
-    let mut current = input.to_string();
-    if fix_on_save && let Some(ref fix_args) = plugin.fix_args {
-        current = run_cli_pass(
-            &plugin.command,
-            fix_args,
-            plugin.timeout_ms,
-            file_path,
-            project_root,
-            &current,
-        )
-        .await?;
-    }
-    run_cli_pass(
-        &plugin.command,
-        &plugin.args,
-        plugin.timeout_ms,
-        file_path,
-        project_root,
-        &current,
-    )
-    .await
-}
-
 struct FormatRequest<'a> {
     path: &'a str,
     language: &'a str,
@@ -403,9 +370,10 @@ async fn format_document_with_context(
 
     // Tier 2: installed declarative `Formatter` plugin.
     if let Some(plugin) = registry.find_formatter(req.language, req.path) {
-        return match run_plugin_formatter(
-            plugin,
-            settings.fix_on_save,
+        return match run_cli_pass(
+            &plugin.command,
+            &plugin.args,
+            plugin.timeout_ms,
             req.path,
             req.project_root,
             &hygiened,
@@ -548,14 +516,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn enforces_two_tier_precedence_and_fix_args() {
-        let plugin = FormatterPlugin {
+    async fn enforces_two_tier_precedence() {
+        let plugin = crate::plugins::FormatterPlugin {
             id: "py-plugin".into(),
             languages: vec!["python".into()],
             extensions: vec!["py".into()],
             command: "/bin/sh".into(),
             args: vec!["-c".into(), "sed 's/$/ [fmt]/'".into()],
-            fix_args: Some(vec!["-c".into(), "sed 's/bad/good/'".into()]),
             timeout_ms: 2_000,
             source_path: String::new(),
         };
@@ -590,13 +557,9 @@ mod tests {
         assert_eq!(t1.formatter_used.as_deref(), Some("/bin/sh"));
         assert_eq!(t1.content, "bad [user]\n");
 
-        // Tier 2 executes `fix_args` when `fix_on_save` is enabled.
-        let plugin_settings = EditorSettings {
-            fix_on_save: true,
-            ..EditorSettings::default()
-        };
+        // Tier 2 runs the installed plugin's single-pass formatter.
         let t2 = format_document_with_context(
-            &plugin_settings,
+            &EditorSettings::default(),
             None,
             &full_registry,
             FormatRequest {
@@ -609,7 +572,7 @@ mod tests {
         )
         .await;
         assert_eq!(t2.formatter_used.as_deref(), Some("plugin:py-plugin"));
-        assert_eq!(t2.content, "good [fmt]\n");
+        assert_eq!(t2.content, "bad [fmt]\n");
 
         // With no matching formatter, only whitespace hygiene runs.
         let t3 = format_document_with_context(

@@ -16,10 +16,6 @@ export interface EditorTab {
   content: string;
   savedContent: string;
   version: number;
-  diskMtimeMs: number | null;
-  diskHash: string | null;
-  externalConflict: boolean;
-  missingOnDisk: boolean;
   dirty: boolean;
   saving: boolean;
 }
@@ -39,10 +35,6 @@ interface EditorPanelProps {
   onCloseTab: (path: string) => void;
   onChangeContent: (path: string, nextContent: string) => void;
   onSaveTab: (path: string) => void;
-  onReloadTab: (path: string) => void;
-  onKeepMine: (path: string) => void;
-  onOpenQuickOpen: () => void;
-  onOpenSettings: () => void;
   onSelectTheme: (themeId: string | null) => void;
   onOpenPlugins: () => void;
   onGotoLocation: (location: LspLocation) => void;
@@ -77,10 +69,6 @@ export function EditorPanel({
   onCloseTab,
   onChangeContent,
   onSaveTab,
-  onReloadTab,
-  onKeepMine,
-  onOpenQuickOpen,
-  onOpenSettings,
   onSelectTheme,
   onOpenPlugins,
   onGotoLocation,
@@ -149,12 +137,7 @@ export function EditorPanel({
                   onClick={() => onSelectTab(tab.path)}
                   title={tab.path}
                 >
-                  {tab.externalConflict ? (
-                    <span
-                      className="tab-dot tab-dot--conflict"
-                      title="Changed on disk"
-                    />
-                  ) : tab.dirty ? (
+                  {tab.dirty ? (
                     <span
                       className="tab-dot tab-dot--dirty"
                       title="Unsaved changes"
@@ -202,30 +185,6 @@ export function EditorPanel({
               ))}
             </select>
           ) : null}
-          {activeTab ? (
-            <button
-              type="button"
-              className={
-                activeTab.dirty
-                  ? "mini-button mini-button--accent"
-                  : "mini-button"
-              }
-              disabled={activeTab.saving}
-              onClick={() => onSaveTab(activeTab.path)}
-              title={`Save (${modSymbol}S)`}
-            >
-              {activeTab.saving ? "Saving…" : "Save"}
-            </button>
-          ) : null}
-          <button
-            type="button"
-            className="mini-button"
-            disabled={!projectRoot}
-            onClick={onOpenQuickOpen}
-            title={`Quick open (${modSymbol}P)`}
-          >
-            {modSymbol}P
-          </button>
           <button
             type="button"
             className="mini-button"
@@ -234,44 +193,8 @@ export function EditorPanel({
           >
             Plugins
           </button>
-          <button
-            type="button"
-            className="mini-button"
-            onClick={onOpenSettings}
-            title="Open ~/.config/bare/settings.json"
-          >
-            Settings
-          </button>
         </div>
       </div>
-
-      {activeTab?.externalConflict ? (
-        <div className="conflict-banner" role="alert">
-          <span>
-            {activeTab.missingOnDisk
-              ? "This file was removed on disk."
-              : "File changed on disk while you have unsaved edits."}
-          </span>
-          <div className="conflict-actions">
-            {!activeTab.missingOnDisk ? (
-              <button
-                type="button"
-                className="mini-button"
-                onClick={() => onReloadTab(activeTab.path)}
-              >
-                Reload from disk
-              </button>
-            ) : null}
-            <button
-              type="button"
-              className="mini-button mini-button--accent"
-              onClick={() => onKeepMine(activeTab.path)}
-            >
-              Keep mine
-            </button>
-          </div>
-        </div>
-      ) : null}
 
       {activeTab ? (
         <CodeMirrorEditor

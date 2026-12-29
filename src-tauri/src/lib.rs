@@ -379,20 +379,8 @@ async fn read_file_text(path: String) -> Result<workspace::FileReadResult, Strin
 }
 
 #[tauri::command]
-async fn write_file_text(path: String, content: String) -> Result<workspace::FileMeta, String> {
+async fn write_file_text(path: String, content: String) -> Result<(), String> {
     spawn_worker("workspace", move || workspace::write_file_text(&path, &content)).await
-}
-
-#[tauri::command]
-async fn stat_file_change(
-    path: String,
-    known_mtime_ms: Option<u64>,
-    known_hash: Option<String>,
-) -> Result<workspace::FileChangeStatus, String> {
-    spawn_worker("workspace", move || {
-        workspace::stat_file_change(&path, known_mtime_ms, known_hash.as_deref())
-    })
-    .await
 }
 
 #[tauri::command]
@@ -622,7 +610,6 @@ pub fn run() {
             search_project_text,
             read_file_text,
             write_file_text,
-            stat_file_change,
             get_editor_settings,
             ensure_settings_file,
             set_editor_theme,

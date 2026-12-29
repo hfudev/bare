@@ -1,4 +1,4 @@
-//! Declarative-only plugin loader (`Theme`, `LSP`, `Formatter`, and optional TextMate grammar).
+//! Declarative-only plugin loader (`Theme`, `LSP`, and `Formatter`).
 //!
 //! Zero scripts or dynamic code are ever loaded from `~/.config/bare/plugins/`.
 
@@ -60,7 +60,6 @@ pub struct FormatterPlugin {
     pub extensions: Vec<String>,
     pub command: String,
     pub args: Vec<String>,
-    pub fix_args: Option<Vec<String>>,
     pub timeout_ms: u64,
     pub source_path: String,
 }
@@ -145,7 +144,6 @@ pub fn load_plugins_from(root: &Path) -> PluginRegistry {
 
     load_themes(&root.join("themes"), &mut registry);
     load_language_manifests(&root.join("languages"), &mut registry);
-    load_formatter_manifests(&root.join("formatters"), &mut registry);
 
     registry.themes.sort_by(|a, b| a.id.cmp(&b.id));
     registry.lsp_plugins.sort_by(|a, b| a.id.cmp(&b.id));
@@ -358,8 +356,6 @@ struct RawFormatterSection {
     command: String,
     #[serde(default)]
     args: Vec<String>,
-    #[serde(default)]
-    fix_args: Option<Vec<String>>,
     #[serde(default = "default_timeout_ms")]
     timeout_ms: u64,
 }
@@ -427,7 +423,6 @@ fn push_formatter(
         extensions,
         command: fmt.command,
         args: fmt.args,
-        fix_args: fmt.fix_args,
         timeout_ms: fmt.timeout_ms.max(1),
         source_path: manifest_path.display().to_string(),
     });
@@ -485,29 +480,6 @@ fn load_language_manifests(dir: &Path, registry: &mut PluginRegistry) {
                 &manifest_path,
             );
         }
-    }
-}
-
-fn load_formatter_manifests(dir: &Path, registry: &mut PluginRegistry) {
-    for (id, _plugin_dir, manifest_path, manifest) in
-        read_plugin_manifests(dir, "formatter", &mut registry.warnings)
-    {
-        let Some(fmt) = manifest.formatter else {
-            registry
-                .warnings
-                .push(format!("formatter {id}: missing [formatter] block"));
-            continue;
-        };
-        let fallback_langs = normalize_list(manifest.languages, false);
-        let fallback_exts = normalize_list(manifest.extensions, true);
-        push_formatter(
-            registry,
-            id,
-            &fallback_langs,
-            &fallback_exts,
-            fmt,
-            &manifest_path,
-        );
     }
 }
 
@@ -705,26 +677,10 @@ languages = ["python"]
 extensions = ["py"]
 command = "ruff"
 args = ["format", "--stdin-filename", "{file}", "-"]
-fix_args = ["check", "--fix", "--stdin-filename", "{file}", "-"]
 timeout_ms = 2500
 "#,
         )
         .expect("write python plugin.toml");
-
-        // Standalone formatter plugin.
-        let fmt_dir = plugins_root.join("formatters/prettier");
-        fs::create_dir_all(&fmt_dir).expect("create prettier plugin dir");
-        fs::write(
-            fmt_dir.join("plugin.toml"),
-            r#"
-[formatter]
-languages = ["json"]
-extensions = ["json"]
-command = "prettier"
-args = ["--stdin-filepath", "{file}"]
-"#,
-        )
-        .expect("write prettier plugin.toml");
 
         let registry = load_plugins_from(plugins_root);
         assert_eq!(registry.themes.len(), 1);
@@ -746,11 +702,6 @@ args = ["--stdin-filepath", "{file}"]
         let py_fmt = registry.find_formatter("python", "/tmp/app/main.py").expect("python fmt");
         assert_eq!(py_fmt.command, "ruff");
         assert_eq!(py_fmt.timeout_ms, 2500);
-        assert!(py_fmt.fix_args.is_some());
-
-        let json_fmt = registry.find_formatter("plaintext", "/tmp/data.json").expect("json fmt");
-        assert_eq!(json_fmt.command, "prettier");
-        assert_eq!(json_fmt.timeout_ms, 5000);
 
         assert_eq!(registry.warnings.len(), 1);
         assert!(registry.warnings[0].contains("broken"));

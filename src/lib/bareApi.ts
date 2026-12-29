@@ -206,27 +206,7 @@ export interface SearchResponse {
 export interface FileReadResult {
   path: string;
   content: string;
-  mtime_ms: number | null;
-  content_hash: string;
-  byte_len: number;
 }
-
-export interface FileMeta {
-  mtime_ms: number | null;
-  content_hash: string;
-  byte_len: number;
-}
-
-export type FileChangeStatus =
-  | { kind: "unchanged" }
-  | { kind: "missing" }
-  | {
-      kind: "changed";
-      content: string;
-      mtime_ms: number | null;
-      content_hash: string;
-      byte_len: number;
-    };
 
 export interface FormatterConfig {
   command: string;
@@ -238,7 +218,6 @@ export interface EditorSettings {
   formatOnSave: boolean;
   trimTrailingWhitespace: boolean;
   insertFinalNewline: boolean;
-  fixOnSave?: boolean;
   theme?: string | null;
   formatters: Record<string, FormatterConfig>;
 }
@@ -289,20 +268,8 @@ export function readFileText(path: string): Promise<FileReadResult> {
 export function writeFileText(
   path: string,
   content: string,
-): Promise<FileMeta> {
-  return invoke<FileMeta>("write_file_text", { path, content });
-}
-
-export function statFileChange(
-  path: string,
-  knownMtimeMs: number | null,
-  knownHash: string | null,
-): Promise<FileChangeStatus> {
-  return invoke<FileChangeStatus>("stat_file_change", {
-    path,
-    knownMtimeMs,
-    knownHash,
-  });
+): Promise<void> {
+  return invoke<void>("write_file_text", { path, content });
 }
 
 export function getEditorSettings(): Promise<EditorSettings> {
@@ -361,7 +328,6 @@ export interface FormatterPluginInfo {
   extensions: string[];
   command: string;
   args: string[];
-  fix_args: string[] | null;
   timeout_ms: number;
   source_path: string;
 }
