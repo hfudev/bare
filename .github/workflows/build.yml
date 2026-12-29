@@ -23,7 +23,7 @@ concurrency:
 
 jobs:
   macos-arm64:
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
 
@@ -71,7 +71,7 @@ jobs:
             target/dist/Bare-macos-arm64.tar.gz
 
   macos-x64:
-    runs-on: macos-14
+    runs-on: macos-15
     if: (github.event_name == 'workflow_dispatch' && inputs.build_intel) || startsWith(github.ref, 'refs/tags/v')
     steps:
       - uses: actions/checkout@v4
