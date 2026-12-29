@@ -1,6 +1,8 @@
 import {
   type ClipboardEvent,
+  type FormEvent,
   type KeyboardEvent,
+  useCallback,
   useEffect,
   useRef,
   useState,
@@ -14,8 +16,10 @@ import {
 } from "../lib/bareApi";
 
 interface TerminalCanvasProps {
+  terminalId: string | null;
   snapshot: TerminalSnapshot | null;
   scrollOffset: number;
+  focusSeq?: number;
   disabled?: boolean;
   onInput: (data: string) => void;
   onResize: (cols: number, rows: number) => void;
@@ -154,6 +158,8 @@ function encodeKeyEvent(
       if (upper === "[") return "\x1b";
       if (upper === "\\") return "\x1c";
       if (upper === "]") return "\x1d";
+      if (upper === "^" || upper === "6") return "\x1e";
+      if (upper === "_" || upper === "-") return "\x1f";
       if (upper === " " || upper === "@") return "\x00";
     }
     return null;
@@ -225,8 +231,10 @@ function encodeKeyEvent(
  * while keeping all glyph painting on the Canvas for predictable HiDPI sharpness and speed.
  */
 export function TerminalCanvas({
+  terminalId,
   snapshot,
   scrollOffset,
+  focusSeq = 0,
   disabled = false,
   onInput,
   onResize,
@@ -245,6 +253,28 @@ export function TerminalCanvas({
     window.matchMedia("(prefers-color-scheme: dark)").matches,
   );
   const isMac = isMacPlatform();
+
+  const focusInput = useCallback(() => {
+    if (!disabled) {
+      inputRef.current?.focus({ preventScroll: true });
+    }
+  }, [disabled]);
+
+  // Focus the terminal when switching tabs, creating a terminal, or opening a project, without
+  // stealing focus from explicit text inputs (such as the sidebar Path form).
+  useEffect(() => {
+    if (disabled || !terminalId) {
+      return;
+    }
+    const active = document.activeElement;
+    if (
+      active instanceof HTMLInputElement ||
+      (active instanceof HTMLTextAreaElement && active !== inputRef.current)
+    ) {
+      return;
+    }
+    inputRef.current?.focus({ preventScroll: true });
+  }, [disabled, terminalId, focusSeq]);
 
   // Keep Canvas colors synchronized with OS light/dark appearance.
   useEffect(() => {
@@ -310,6 +340,26 @@ export function TerminalCanvas({
 
     const { cellWidth, cellHeight } = measureCell(ctx);
     ctx.textBaseline = "middle";
+
+    // Keep the hidden IME textarea aligned with the active cursor so macOS candidate popups open
+    // in place.
+    if (inputRef.current) {
+      const imeX = Math.max(
+        0,
+        Math.min(
+          cssWidth - 1,
+          Math.round(PADDING_X + snapshot.cursor_col * cellWidth),
+        ),
+      );
+      const imeY = Math.max(
+        0,
+        Math.min(
+          cssHeight - 1,
+          Math.round(PADDING_Y + snapshot.cursor_row * cellHeight),
+        ),
+      );
+      inputRef.current.style.transform = `translate(${imeX}px, ${imeY}px)`;
+    }
 
     for (let row = 0; row < snapshot.lines.length; row += 1) {
       const y = PADDING_Y + row * cellHeight;
@@ -448,6 +498,25 @@ export function TerminalCanvas({
     sendAndSnapToBottom(encoded);
   };
 
+  const handleInput = (event: FormEvent<HTMLTextAreaElement>) => {
+    if (disabled || composingRef.current) {
+      return;
+    }
+    const native = event.nativeEvent as InputEvent;
+    if (
+      native.isComposing ||
+      native.inputType === "insertCompositionText" ||
+      native.inputType === "insertFromComposition"
+    ) {
+      return;
+    }
+    const value = event.currentTarget.value;
+    if (value) {
+      event.currentTarget.value = "";
+      sendAndSnapToBottom(value);
+    }
+  };
+
   const handlePaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
     if (disabled) {
       return;
@@ -491,7 +560,14 @@ export function TerminalCanvas({
     <div
       ref={containerRef}
       className="terminal-canvas-wrap"
-      onPointerDown={() => inputRef.current?.focus()}
+      onMouseDown={(event) => {
+        if (event.button !== 0) {
+          return;
+        }
+        event.preventDefault();
+        focusInput();
+      }}
+      onClick={focusInput}
       onWheel={handleWheel}
     >
       <canvas ref={canvasRef} className="terminal-canvas" />
@@ -499,6 +575,7 @@ export function TerminalCanvas({
         ref={inputRef}
         className="terminal-input-sink"
         aria-label="Terminal input"
+        tabIndex={disabled ? -1 : 0}
         autoCapitalize="off"
         autoComplete="off"
         autoCorrect="off"
@@ -506,13 +583,14 @@ export function TerminalCanvas({
         onFocus={() => setFocused(true)}
         onBlur={() => setFocused(false)}
         onKeyDown={handleKeyDown}
+        onInput={handleInput}
         onPaste={handlePaste}
         onCompositionStart={() => {
           composingRef.current = true;
         }}
         onCompositionEnd={(event) => {
           composingRef.current = false;
-          const committed = event.data;
+          const committed = event.data || inputRef.current?.value || "";
           if (inputRef.current) {
             inputRef.current.value = "";
           }

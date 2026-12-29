@@ -8,6 +8,7 @@ use vt100::{Callbacks, Color, Screen};
 pub struct TerminalCallbacks {
     pub title: String,
     pub cwd: String,
+    pending_responses: Vec<u8>,
 }
 
 impl TerminalCallbacks {
@@ -15,13 +16,61 @@ impl TerminalCallbacks {
         Self {
             title: String::new(),
             cwd: initial_cwd,
+            pending_responses: Vec::new(),
         }
+    }
+
+    /// Drains any VT query replies queued during the latest `Parser::process` call.
+    pub fn take_responses(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.pending_responses)
     }
 }
 
 impl Callbacks for TerminalCallbacks {
     fn set_window_title(&mut self, _: &mut Screen, title: &[u8]) {
         self.title = String::from_utf8_lossy(title).into_owned();
+    }
+
+    fn unhandled_csi(
+        &mut self,
+        screen: &mut Screen,
+        i1: Option<u8>,
+        i2: Option<u8>,
+        params: &[&[u16]],
+        c: char,
+    ) {
+        let first_param = params
+            .first()
+            .and_then(|sub| sub.first().copied())
+            .unwrap_or(0);
+
+        match (i1, i2, c, first_param) {
+            // Primary Device Attributes (DA1): report VT100 with Advanced Video Option.
+            (None, None, 'c', 0) => {
+                self.pending_responses.extend_from_slice(b"\x1b[?1;2c");
+            }
+            // Secondary Device Attributes (DA2).
+            (Some(b'>'), None, 'c', 0) => {
+                self.pending_responses.extend_from_slice(b"\x1b[>0;0;0c");
+            }
+            // Device Status Report (DSR): terminal OK.
+            (None, None, 'n', 5) => {
+                self.pending_responses.extend_from_slice(b"\x1b[0n");
+            }
+            // Cursor Position Report (CPR), 1-based.
+            (None, None, 'n', 6) => {
+                let (row, col) = screen.cursor_position();
+                let reply = format!("\x1b[{};{}R", row + 1, col + 1);
+                self.pending_responses.extend_from_slice(reply.as_bytes());
+            }
+            // Extended Cursor Position Report (DECXCPR), 1-based.
+            (Some(b'?'), None, 'n', 6) => {
+                let (row, col) = screen.cursor_position();
+                let reply = format!("\x1b[?{};{}R", row + 1, col + 1);
+                self.pending_responses.extend_from_slice(reply.as_bytes());
+            }
+            _ => {}
+        }
     }
 
     fn unhandled_osc(&mut self, _: &mut Screen, params: &[&[u8]]) {
@@ -292,5 +341,21 @@ mod tests {
 
         // Row 2: untouched blank line emits zero spans.
         assert!(lines[2].spans.is_empty());
+    }
+
+    #[test]
+    fn responds_to_device_attribute_and_cursor_position_queries() {
+        let rows = NonZeroU16::new(24).expect("non-zero rows");
+        let cols = NonZeroU16::new(80).expect("non-zero cols");
+        let mut parser =
+            Parser::new_with_callbacks(rows, cols, 10, TerminalCallbacks::new("/init".into()));
+
+        parser.process(b"\x1b[c\x1b[0c\x1b[>c\x1b[>0c\x1b[5n\x1b[3;5H\x1b[6n\x1b[?6n");
+        let replies = parser.callbacks_mut().take_responses();
+        assert_eq!(
+            String::from_utf8(replies).expect("valid utf-8 replies"),
+            "\x1b[?1;2c\x1b[?1;2c\x1b[>0;0;0c\x1b[>0;0;0c\x1b[0n\x1b[3;5R\x1b[?3;5R"
+        );
+        assert!(parser.callbacks_mut().take_responses().is_empty());
     }
 }

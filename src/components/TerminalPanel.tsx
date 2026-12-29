@@ -1,3 +1,5 @@
+import { useState } from "react";
+
 import {
   basename,
   type TerminalInfo,
@@ -34,6 +36,7 @@ export function TerminalPanel({
   onResize,
   onScrollChange,
 }: TerminalPanelProps) {
+  const [focusSeq, setFocusSeq] = useState(0);
   const activeMeta = terminals.find((t) => t.id === activeTerminalId) ?? null;
   const alive = snapshot?.alive ?? activeMeta?.alive ?? false;
   const exitCode = snapshot?.exit_code ?? activeMeta?.exit_code ?? null;
@@ -62,7 +65,10 @@ export function TerminalPanel({
                   role="tab"
                   aria-selected={isActive}
                   className="terminal-tab-select"
-                  onClick={() => onSelectTerminal(term.id)}
+                  onClick={() => {
+                    onSelectTerminal(term.id);
+                    setFocusSeq((seq) => seq + 1);
+                  }}
                   title={term.cwd || label}
                 >
                   <span
@@ -95,7 +101,10 @@ export function TerminalPanel({
           <button
             type="button"
             className="mini-button"
-            onClick={onCreateTerminal}
+            onClick={() => {
+              onCreateTerminal();
+              setFocusSeq((seq) => seq + 1);
+            }}
             disabled={!isDesktop || !projectName}
             title="New terminal"
           >
@@ -149,8 +158,10 @@ export function TerminalPanel({
         </div>
       ) : (
         <TerminalCanvas
+          terminalId={activeTerminalId}
           snapshot={snapshot}
           scrollOffset={scrollOffset}
+          focusSeq={focusSeq}
           disabled={!isDesktop || !activeTerminalId}
           onInput={onInput}
           onResize={onResize}

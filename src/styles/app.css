@@ -614,6 +614,10 @@
     block-size: 1px;
     padding: 0;
     border: 0;
+    outline: none;
+    background: transparent;
+    color: transparent;
+    caret-color: transparent;
     opacity: 0;
     pointer-events: none;
     resize: none;

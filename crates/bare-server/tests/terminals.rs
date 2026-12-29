@@ -232,3 +232,21 @@ fn resizes_kills_terminals_and_cleans_up_on_shutdown() {
 
     env.shutdown();
 }
+
+#[test]
+fn answers_vt_device_attribute_queries_over_pty() {
+    let mut env = TestEnv::start();
+    let (_proj_a, term_a) = open_and_spawn(&env.endpoint, &env.proj_a);
+
+    client::send_terminal_input(
+        &env.endpoint,
+        &term_a,
+        "sh -c 'stty raw -echo; printf \"\\033[0c\"; dd bs=1 count=7 2>/dev/null | od -An -tx1 | tr -s \" \"; stty sane'\n",
+    )
+    .expect("send DA1 probe command");
+
+    let snap = wait_for_output(&env.endpoint, &term_a, "1b 5b 3f 31 3b 32 63");
+    assert!(snapshot_text(&snap).contains("1b 5b 3f 31 3b 32 63"));
+
+    env.shutdown();
+}

@@ -42,7 +42,7 @@ pub struct TerminalSession {
     project_id: String,
     parser: Arc<Mutex<Parser<TerminalCallbacks>>>,
     master: Mutex<Box<dyn MasterPty + Send>>,
-    writer: Mutex<Option<Box<dyn Write + Send>>>,
+    writer: Arc<Mutex<Option<Box<dyn Write + Send>>>>,
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
     exit_state: Arc<Mutex<ExitState>>,
     removed: AtomicBool,
@@ -105,12 +105,15 @@ impl TerminalSession {
         }));
         let (seq_tx, _seq_rx) = watch::channel(1u64);
 
+        let writer = Arc::new(Mutex::new(Some(writer)));
+        let writer_for_reader = Arc::clone(&writer);
+
         let session = Arc::new(Self {
             id: id.clone(),
             project_id,
             parser: Arc::clone(&parser),
             master: Mutex::new(pair.master),
-            writer: Mutex::new(Some(writer)),
+            writer,
             killer: Mutex::new(killer),
             exit_state: Arc::clone(&exit_state),
             removed: AtomicBool::new(false),
@@ -125,7 +128,17 @@ impl TerminalSession {
                     match reader.read(&mut buf) {
                         Ok(0) => break,
                         Ok(n) => {
-                            lock_unpoisoned(&parser).process(&buf[..n]);
+                            let replies = {
+                                let mut guard = lock_unpoisoned(&parser);
+                                guard.process(&buf[..n]);
+                                guard.callbacks_mut().take_responses()
+                            };
+                            if !replies.is_empty()
+                                && let Some(writer) = lock_unpoisoned(&writer_for_reader).as_mut()
+                            {
+                                let _ = writer.write_all(&replies);
+                                let _ = writer.flush();
+                            }
                             seq_tx.send_modify(|seq| *seq += 1);
                         }
                         Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,

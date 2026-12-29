@@ -61,6 +61,10 @@ export function App() {
   const selectionVersionRef = useRef(0);
   const activeTerminalIdRef = useRef<string | null>(activeTerminalId);
   activeTerminalIdRef.current = activeTerminalId;
+  const inputQueueRef = useRef<{
+    inFlight: boolean;
+    pending: Array<{ terminalId: string; data: string }>;
+  }>({ inFlight: false, pending: [] });
 
   const refreshStatusAndProjects = useCallback(async () => {
     const [nextStatus, nextProjects] = await Promise.all([
@@ -333,12 +337,38 @@ export function App() {
 
   const handleTerminalInput = useCallback(
     (data: string) => {
-      if (!isDesktop || !activeTerminalId) {
+      if (!isDesktop || !activeTerminalId || !data) {
         return;
       }
-      void sendTerminalInput(activeTerminalId, data).catch((err) => {
-        setError(err instanceof Error ? err.message : String(err));
-      });
+      const queue = inputQueueRef.current;
+      const last = queue.pending[queue.pending.length - 1];
+      if (last && last.terminalId === activeTerminalId) {
+        last.data += data;
+      } else {
+        queue.pending.push({ terminalId: activeTerminalId, data });
+      }
+      if (queue.inFlight) {
+        return;
+      }
+
+      const drain = async () => {
+        queue.inFlight = true;
+        try {
+          while (queue.pending.length > 0) {
+            const next = queue.pending.shift()!;
+            await sendTerminalInput(next.terminalId, next.data);
+          }
+        } catch (err) {
+          setError(err instanceof Error ? err.message : String(err));
+        } finally {
+          queue.inFlight = false;
+          if (queue.pending.length > 0) {
+            void drain();
+          }
+        }
+      };
+
+      void drain();
     },
     [activeTerminalId, isDesktop],
   );
