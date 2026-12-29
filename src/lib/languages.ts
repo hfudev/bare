@@ -8,6 +8,9 @@ import { rust } from "@codemirror/lang-rust";
 import { yaml } from "@codemirror/lang-yaml";
 import type { Extension } from "@codemirror/state";
 
+import type { GrammarPlugin } from "./bareApi";
+import { buildGrammarExtension } from "./grammars";
+
 function extensionOf(path: string): string {
   const base = path.split(/[\\/]/).pop() ?? "";
   const dot = base.lastIndexOf(".");
@@ -65,6 +68,7 @@ export function detectLanguageId(path: string): string {
 export function languageExtensionFor(
   languageId: string,
   path: string,
+  grammarPlugin: GrammarPlugin | null = null,
 ): Extension {
   const ext = extensionOf(path);
   switch (languageId) {
@@ -87,6 +91,6 @@ export function languageExtensionFor(
     case "yaml":
       return yaml();
     default:
-      return [];
+      return buildGrammarExtension(grammarPlugin);
   }
 }

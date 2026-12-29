@@ -18,30 +18,44 @@ import {
   ensureSettingsFile,
   fetchServerStatus,
   formatDocument,
+  getEditorSettings,
   inTauriRuntime,
   isMacPlatform,
   killTerminal,
+  listenLspDiagnostics,
   listenTerminalSnapshots,
+  listPlugins,
   listProjects,
   listTerminals,
+  lspDidChange,
+  lspDidClose,
+  lspDidOpen,
+  lspDidSave,
+  type LspDiagnostic,
+  type LspLocation,
   openProject,
   pickProjectFolder,
   pingServer,
+  type PluginRegistrySnapshot,
   PREVIEW_DOC,
   PREVIEW_PROJECTS,
   type ProjectInfo,
   readFileText,
+  reloadPlugins,
   resizeTerminal,
   sendTerminalInput,
   type ServerStatus,
   setActiveTerminal,
+  setEditorTheme,
   statFileChange,
   subscribeTerminal,
   type TerminalInfo,
   type TerminalSnapshot,
   writeFileText,
 } from "./lib/bareApi";
+import { findMatchingGrammar } from "./lib/grammars";
 import { detectLanguageId } from "./lib/languages";
+import { applyThemePlugin } from "./lib/themes";
 
 interface ProjectEditorState {
   tabs: EditorTab[];
@@ -99,6 +113,17 @@ export function App() {
   >({});
   const [jumpTarget, setJumpTarget] = useState<JumpTarget | null>(null);
   const [editorNotice, setEditorNotice] = useState<string | null>(null);
+  const [plugins, setPlugins] = useState<PluginRegistrySnapshot>({
+    themes: [],
+    lsp_plugins: [],
+    formatter_plugins: [],
+    grammars: [],
+    warnings: [],
+  });
+  const [selectedThemeId, setSelectedThemeId] = useState<string | null>(null);
+  const [diagnosticsByPath, setDiagnosticsByPath] = useState<
+    Record<string, LspDiagnostic[]>
+  >({});
 
   const selectionVersionRef = useRef(0);
   const activeTerminalIdRef = useRef<string | null>(activeTerminalId);
@@ -110,6 +135,7 @@ export function App() {
   const projectsRef = useRef(projects);
   projectsRef.current = projects;
   const savingPathsRef = useRef<Set<string>>(new Set());
+  const lspChangeTimersRef = useRef<Map<string, number>>(new Map());
   const noticeTimerRef = useRef<number | null>(null);
   const jumpNonceRef = useRef(0);
   const inputQueueRef = useRef<{
@@ -129,10 +155,15 @@ export function App() {
   }, []);
 
   useEffect(() => {
+    const timers = lspChangeTimersRef.current;
     return () => {
       if (noticeTimerRef.current !== null) {
         window.clearTimeout(noticeTimerRef.current);
       }
+      for (const id of timers.values()) {
+        window.clearTimeout(id);
+      }
+      timers.clear();
     };
   }, []);
 
@@ -263,14 +294,55 @@ export function App() {
     };
   }, [isDesktop]);
 
-  // Initial bootstrap: ensure daemon is running, then restore persisted projects and live shells.
+  // Subscribe once to LSP diagnostics emitted by `bare-desktop`.
+  useEffect(() => {
+    if (!isDesktop) {
+      return;
+    }
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+
+    void listenLspDiagnostics((event) => {
+      if (disposed) {
+        return;
+      }
+      setDiagnosticsByPath((prev) => ({
+        ...prev,
+        [event.path]: event.diagnostics,
+      }));
+    }).then((fn) => {
+      if (disposed) {
+        fn();
+      } else {
+        unlisten = fn;
+      }
+    });
+
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [isDesktop]);
+
+  // Initial bootstrap: ensure daemon is running, load declarative plugins/theme, restore shells.
   const bootstrap = useCallback(async () => {
     setBusy(true);
     setError(null);
     try {
-      const nextStatus = await ensureServer();
+      const [nextStatus, loadedPlugins, settings] = await Promise.all([
+        ensureServer(),
+        listPlugins(),
+        getEditorSettings(),
+      ]);
       setStatus(nextStatus);
       setConnection("connected");
+      setPlugins(loadedPlugins);
+
+      const themeId = settings.theme ?? null;
+      setSelectedThemeId(themeId);
+      const matchedTheme =
+        (themeId && loadedPlugins.themes.find((t) => t.id === themeId)) || null;
+      applyThemePlugin(matchedTheme);
 
       const nextProjects = await listProjects();
       setProjects(nextProjects);
@@ -361,6 +433,14 @@ export function App() {
           jumpNonceRef.current += 1;
           setJumpTarget({ ...jump, nonce: jumpNonceRef.current });
         }
+        if (isDesktop) {
+          void lspDidOpen(
+            tab.path,
+            tab.language,
+            tab.content,
+            project?.root_path ?? null,
+          ).catch(() => {});
+        }
       } catch (err) {
         setError(err instanceof Error ? err.message : String(err));
       }
@@ -388,6 +468,14 @@ export function App() {
       if (!projectId) {
         return;
       }
+      const pendingTimer = lspChangeTimersRef.current.get(path);
+      if (pendingTimer !== undefined) {
+        window.clearTimeout(pendingTimer);
+        lspChangeTimersRef.current.delete(path);
+      }
+      if (isDesktop) {
+        void lspDidClose(path).catch(() => {});
+      }
       updateProjectEditor(projectId, (state) => {
         const idx = state.tabs.findIndex((tab) => tab.path === path);
         if (idx < 0) {
@@ -401,7 +489,7 @@ export function App() {
         return { tabs: remaining, activePath: nextActive };
       });
     },
-    [updateProjectEditor],
+    [isDesktop, updateProjectEditor],
   );
 
   const handleChangeTabContent = useCallback(
@@ -410,14 +498,35 @@ export function App() {
       if (!projectId) {
         return;
       }
-      updateTab(projectId, path, (tab) => ({
-        ...tab,
+      const tab = (
+        editorByProjectRef.current[projectId] ?? EMPTY_EDITOR_STATE
+      ).tabs.find((item) => item.path === path);
+      updateTab(projectId, path, (item) => ({
+        ...item,
         content: nextContent,
-        version: tab.version + 1,
-        dirty: nextContent !== tab.savedContent,
+        version: item.version + 1,
+        dirty: nextContent !== item.savedContent,
       }));
+      if (isDesktop && tab) {
+        const prev = lspChangeTimersRef.current.get(path);
+        if (prev !== undefined) {
+          window.clearTimeout(prev);
+        }
+        const project =
+          projectsRef.current.find((item) => item.id === projectId) ?? null;
+        const timer = window.setTimeout(() => {
+          lspChangeTimersRef.current.delete(path);
+          void lspDidChange(
+            path,
+            tab.language,
+            nextContent,
+            project?.root_path ?? null,
+          ).catch(() => {});
+        }, 180);
+        lspChangeTimersRef.current.set(path, timer);
+      }
     },
-    [updateTab],
+    [isDesktop, updateTab],
   );
 
   const handleSaveTab = useCallback(
@@ -478,6 +587,7 @@ export function App() {
         }
 
         const meta = await writeFileText(path, textToWrite);
+        void lspDidSave(path, textToWrite).catch(() => {});
 
         updateTab(projectId, path, (tab) => {
           const applyFormatted =
@@ -559,6 +669,58 @@ export function App() {
       setError(err instanceof Error ? err.message : String(err));
     }
   }, [handleOpenFile, isDesktop]);
+
+  const handleSelectTheme = useCallback(
+    async (themeId: string | null) => {
+      setSelectedThemeId(themeId);
+      const matched =
+        (themeId && plugins.themes.find((t) => t.id === themeId)) || null;
+      applyThemePlugin(matched);
+      if (isDesktop) {
+        try {
+          await setEditorTheme(themeId);
+          showNotice(matched ? `Theme: ${matched.name}` : "Theme: System");
+        } catch (err) {
+          setError(err instanceof Error ? err.message : String(err));
+        }
+      }
+    },
+    [isDesktop, plugins.themes, showNotice],
+  );
+
+  const handleReloadPlugins = useCallback(async () => {
+    if (!isDesktop) {
+      return;
+    }
+    try {
+      const reloaded = await reloadPlugins();
+      setPlugins(reloaded);
+      const matched =
+        (selectedThemeId &&
+          reloaded.themes.find((t) => t.id === selectedThemeId)) ||
+        null;
+      applyThemePlugin(matched);
+      if (reloaded.warnings.length > 0) {
+        showNotice(`Plugins reloaded (${reloaded.warnings.length} warning(s))`);
+      } else {
+        showNotice(
+          `Plugins: ${reloaded.themes.length}T · ${reloaded.lsp_plugins.length}L · ${reloaded.formatter_plugins.length}F`,
+        );
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  }, [isDesktop, selectedThemeId, showNotice]);
+
+  const handleGotoLocation = useCallback(
+    (location: LspLocation) => {
+      void handleOpenFile(location.path, undefined, {
+        line: location.line,
+        col: location.col,
+      });
+    },
+    [handleOpenFile],
+  );
 
   // Poll open tabs in the active project and on window focus to sync external disk edits.
   useEffect(() => {
@@ -720,6 +882,13 @@ export function App() {
       setError(null);
       try {
         await closeProject(projectId, true);
+        if (isDesktop) {
+          const closingTabs =
+            editorByProjectRef.current[projectId]?.tabs ?? [];
+          for (const tab of closingTabs) {
+            void lspDidClose(tab.path).catch(() => {});
+          }
+        }
         setEditorByProject((prev) => {
           const next = { ...prev };
           delete next[projectId];
@@ -909,6 +1078,20 @@ export function App() {
   const activeEditorState = activeProjectId
     ? (editorByProject[activeProjectId] ?? EMPTY_EDITOR_STATE)
     : EMPTY_EDITOR_STATE;
+  const activeTab =
+    activeEditorState.tabs.find(
+      (tab) => tab.path === activeEditorState.activePath,
+    ) ?? null;
+  const activeTheme =
+    (selectedThemeId &&
+      plugins.themes.find((t) => t.id === selectedThemeId)) ||
+    null;
+  const activeGrammar = activeTab
+    ? findMatchingGrammar(plugins.grammars, activeTab.language, activeTab.path)
+    : null;
+  const activeDiagnostics = activeTab
+    ? (diagnosticsByPath[activeTab.path] ?? [])
+    : [];
 
   // Global shortcuts: Mod+P quick open, Mod+Shift+F search, Mod+S save, Mod+W close tab,
   // Mod+Shift+O open project folder, Mod+1..9 switch projects.
@@ -1027,6 +1210,11 @@ export function App() {
             projectRoot={activeProject?.root_path ?? null}
             tabs={activeEditorState.tabs}
             activePath={activeEditorState.activePath}
+            themes={plugins.themes}
+            selectedThemeId={selectedThemeId}
+            activeTheme={activeTheme}
+            grammarPlugin={activeGrammar}
+            diagnostics={activeDiagnostics}
             jumpTarget={jumpTarget}
             notice={editorNotice}
             isDesktop={isDesktop}
@@ -1038,6 +1226,9 @@ export function App() {
             onKeepMine={handleKeepMine}
             onOpenQuickOpen={() => setQuickOpenOpen(true)}
             onOpenSettings={() => void handleOpenSettings()}
+            onSelectTheme={(id) => void handleSelectTheme(id)}
+            onReloadPlugins={() => void handleReloadPlugins()}
+            onGotoLocation={handleGotoLocation}
           />
 
           <TerminalPanel
@@ -1060,6 +1251,11 @@ export function App() {
       <StatusBar
         connection={connection}
         status={status}
+        pluginCounts={{
+          themes: plugins.themes.length,
+          lsps: plugins.lsp_plugins.length,
+          formatters: plugins.formatter_plugins.length,
+        }}
         lastPingMs={lastPingMs}
         busy={busy}
         error={error}

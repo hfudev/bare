@@ -9,6 +9,7 @@ export type ConnectionState =
 interface StatusBarProps {
   connection: ConnectionState;
   status: ServerStatus | null;
+  pluginCounts?: { themes: number; lsps: number; formatters: number };
   lastPingMs: number | null;
   busy: boolean;
   error: string | null;
@@ -26,6 +27,7 @@ const CONNECTION_LABELS: Record<ConnectionState, string> = {
 export function StatusBar({
   connection,
   status,
+  pluginCounts,
   lastPingMs,
   busy,
   error,
@@ -33,6 +35,9 @@ export function StatusBar({
   onRefresh,
 }: StatusBarProps) {
   const canInvoke = connection !== "browser";
+  const hasPlugins =
+    pluginCounts &&
+    pluginCounts.themes + pluginCounts.lsps + pluginCounts.formatters > 0;
 
   return (
     <footer className="status-bar" aria-label="bare-server status">
@@ -74,6 +79,21 @@ export function StatusBar({
           <span className="status-error" title={error}>
             {error}
           </span>
+        ) : null}
+
+        {hasPlugins ? (
+          <>
+            <span className="status-sep" aria-hidden="true">
+              /
+            </span>
+            <span
+              className="status-metric"
+              title="Loaded declarative plugins (Themes · LSPs · Formatters)"
+            >
+              plugins {pluginCounts.themes}T·{pluginCounts.lsps}L·
+              {pluginCounts.formatters}F
+            </span>
+          </>
         ) : null}
 
         {lastPingMs !== null ? (

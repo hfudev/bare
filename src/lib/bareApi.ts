@@ -2,6 +2,7 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
 export const TERMINAL_SNAPSHOT_EVENT = "bare://terminal-snapshot";
+export const LSP_DIAGNOSTICS_EVENT = "bare://lsp-diagnostics";
 
 export interface ServerStatus {
   version: string;
@@ -248,6 +249,8 @@ export interface EditorSettings {
   formatOnSave: boolean;
   trimTrailingWhitespace: boolean;
   insertFinalNewline: boolean;
+  fixOnSave?: boolean;
+  theme?: string | null;
   formatters: Record<string, FormatterConfig>;
 }
 
@@ -334,6 +337,199 @@ export function formatDocument(
     content,
     projectRoot,
     version,
+  });
+}
+
+export interface ThemeTokenColor {
+  scope: string[];
+  foreground: string | null;
+  font_style: string | null;
+}
+
+export interface ThemePlugin {
+  id: string;
+  name: string;
+  appearance: "light" | "dark" | string;
+  colors: Record<string, string>;
+  token_colors: ThemeTokenColor[];
+  source_path: string;
+}
+
+export interface LspPluginInfo {
+  id: string;
+  name: string;
+  languages: string[];
+  extensions: string[];
+  command: string;
+  args: string[];
+  root_markers: string[];
+  source_path: string;
+}
+
+export interface FormatterPluginInfo {
+  id: string;
+  languages: string[];
+  extensions: string[];
+  command: string;
+  args: string[];
+  fix_args: string[] | null;
+  timeout_ms: number;
+  source_path: string;
+}
+
+export interface GrammarRule {
+  pattern: string;
+  scope: string;
+}
+
+export interface GrammarPlugin {
+  id: string;
+  languages: string[];
+  extensions: string[];
+  scope_name: string;
+  rules: GrammarRule[];
+}
+
+export interface PluginRegistrySnapshot {
+  themes: ThemePlugin[];
+  lsp_plugins: LspPluginInfo[];
+  formatter_plugins: FormatterPluginInfo[];
+  grammars: GrammarPlugin[];
+  warnings: string[];
+}
+
+export interface LspDiagnostic {
+  start_line: number;
+  start_col: number;
+  end_line: number;
+  end_col: number;
+  severity: number;
+  message: string;
+  source: string | null;
+  code: string | null;
+}
+
+export interface LspDiagnosticsEvent {
+  path: string;
+  uri: string;
+  diagnostics: LspDiagnostic[];
+}
+
+export interface LspHover {
+  contents: string;
+}
+
+export interface LspCompletionItem {
+  label: string;
+  detail: string | null;
+  documentation: string | null;
+  insert_text: string | null;
+  kind: number | null;
+}
+
+export interface LspLocation {
+  path: string;
+  line: number;
+  col: number;
+}
+
+export function listPlugins(): Promise<PluginRegistrySnapshot> {
+  return invoke<PluginRegistrySnapshot>("list_plugins");
+}
+
+export function reloadPlugins(): Promise<PluginRegistrySnapshot> {
+  return invoke<PluginRegistrySnapshot>("reload_plugins");
+}
+
+export function setEditorTheme(theme: string | null): Promise<EditorSettings> {
+  return invoke<EditorSettings>("set_editor_theme", { theme });
+}
+
+export function lspDidOpen(
+  path: string,
+  language: string,
+  content: string,
+  projectRoot: string | null,
+): Promise<void> {
+  return invoke<void>("lsp_did_open", { path, language, content, projectRoot });
+}
+
+export function lspDidChange(
+  path: string,
+  language: string,
+  content: string,
+  projectRoot: string | null,
+): Promise<void> {
+  return invoke<void>("lsp_did_change", { path, language, content, projectRoot });
+}
+
+export function lspDidSave(path: string, content: string): Promise<void> {
+  return invoke<void>("lsp_did_save", { path, content });
+}
+
+export function lspDidClose(path: string): Promise<void> {
+  return invoke<void>("lsp_did_close", { path });
+}
+
+export function lspHover(
+  path: string,
+  language: string,
+  content: string,
+  line: number,
+  col: number,
+  projectRoot: string | null,
+): Promise<LspHover | null> {
+  return invoke<LspHover | null>("lsp_hover", {
+    path,
+    language,
+    content,
+    line,
+    col,
+    projectRoot,
+  });
+}
+
+export function lspCompletion(
+  path: string,
+  language: string,
+  content: string,
+  line: number,
+  col: number,
+  projectRoot: string | null,
+): Promise<LspCompletionItem[]> {
+  return invoke<LspCompletionItem[]>("lsp_completion", {
+    path,
+    language,
+    content,
+    line,
+    col,
+    projectRoot,
+  });
+}
+
+export function lspGotoDefinition(
+  path: string,
+  language: string,
+  content: string,
+  line: number,
+  col: number,
+  projectRoot: string | null,
+): Promise<LspLocation | null> {
+  return invoke<LspLocation | null>("lsp_goto_definition", {
+    path,
+    language,
+    content,
+    line,
+    col,
+    projectRoot,
+  });
+}
+
+export function listenLspDiagnostics(
+  handler: (event: LspDiagnosticsEvent) => void,
+): Promise<() => void> {
+  return listen<LspDiagnosticsEvent>(LSP_DIAGNOSTICS_EVENT, (event) => {
+    handler(event.payload);
   });
 }
 

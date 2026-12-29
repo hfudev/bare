@@ -1,4 +1,10 @@
-import { isMacPlatform } from "../lib/bareApi";
+import {
+  type GrammarPlugin,
+  isMacPlatform,
+  type LspDiagnostic,
+  type LspLocation,
+  type ThemePlugin,
+} from "../lib/bareApi";
 import { CodeMirrorEditor, type JumpTarget } from "./CodeMirrorEditor";
 
 export interface EditorTab {
@@ -22,6 +28,11 @@ interface EditorPanelProps {
   projectRoot: string | null;
   tabs: EditorTab[];
   activePath: string | null;
+  themes: ThemePlugin[];
+  selectedThemeId: string | null;
+  activeTheme: ThemePlugin | null;
+  grammarPlugin: GrammarPlugin | null;
+  diagnostics: LspDiagnostic[];
   jumpTarget: JumpTarget | null;
   notice: string | null;
   isDesktop: boolean;
@@ -33,6 +44,9 @@ interface EditorPanelProps {
   onKeepMine: (path: string) => void;
   onOpenQuickOpen: () => void;
   onOpenSettings: () => void;
+  onSelectTheme: (themeId: string | null) => void;
+  onReloadPlugins: () => void;
+  onGotoLocation: (location: LspLocation) => void;
 }
 
 export function EditorPanel({
@@ -40,6 +54,11 @@ export function EditorPanel({
   projectRoot,
   tabs,
   activePath,
+  themes,
+  selectedThemeId,
+  activeTheme,
+  grammarPlugin,
+  diagnostics,
   jumpTarget,
   notice,
   isDesktop,
@@ -51,9 +70,14 @@ export function EditorPanel({
   onKeepMine,
   onOpenQuickOpen,
   onOpenSettings,
+  onSelectTheme,
+  onReloadPlugins,
+  onGotoLocation,
 }: EditorPanelProps) {
   const modSymbol = isMacPlatform() ? "⌘" : "Ctrl+";
   const activeTab = tabs.find((tab) => tab.path === activePath) ?? null;
+  const errorCount = diagnostics.filter((d) => d.severity === 1).length;
+  const warnCount = diagnostics.filter((d) => d.severity === 2).length;
 
   return (
     <main className="editor-pane" aria-label="Editor">
@@ -112,6 +136,36 @@ export function EditorPanel({
               {notice}
             </span>
           ) : null}
+          {activeTab && (errorCount > 0 || warnCount > 0) ? (
+            <span
+              className="diag-badge"
+              title={`${errorCount} error(s), ${warnCount} warning(s)`}
+            >
+              {errorCount > 0 ? (
+                <span className="diag-err">{errorCount}E</span>
+              ) : null}
+              {warnCount > 0 ? (
+                <span className="diag-warn">{warnCount}W</span>
+              ) : null}
+            </span>
+          ) : null}
+          {themes.length > 0 ? (
+            <select
+              className="theme-select"
+              aria-label="Color theme"
+              value={selectedThemeId ?? ""}
+              onChange={(event) =>
+                onSelectTheme(event.target.value || null)
+              }
+            >
+              <option value="">System</option>
+              {themes.map((theme) => (
+                <option key={theme.id} value={theme.id}>
+                  {theme.name}
+                </option>
+              ))}
+            </select>
+          ) : null}
           {activeTab ? (
             <button
               type="button"
@@ -135,6 +189,15 @@ export function EditorPanel({
             title={`Quick open (${modSymbol}P)`}
           >
             {modSymbol}P
+          </button>
+          <button
+            type="button"
+            className="mini-button"
+            disabled={!isDesktop}
+            onClick={onReloadPlugins}
+            title="Reload declarative plugins from ~/.config/bare/plugins/"
+          >
+            ↻ Plugins
           </button>
           <button
             type="button"
@@ -183,9 +246,15 @@ export function EditorPanel({
           filePath={activeTab.path}
           language={activeTab.language}
           content={activeTab.content}
+          projectRoot={projectRoot}
+          isDesktop={isDesktop}
+          activeTheme={activeTheme}
+          grammarPlugin={grammarPlugin}
+          diagnostics={diagnostics}
           jumpTarget={jumpTarget}
           onChange={onChangeContent}
           onSave={onSaveTab}
+          onGotoLocation={onGotoLocation}
         />
       ) : (
         <div className="editor-empty">
@@ -209,7 +278,10 @@ export function EditorPanel({
                 <code>{modSymbol}Shift+F</code> Search across project
               </li>
               <li>
-                <code>{modSymbol}S</code> Format &amp; save
+                <code>{modSymbol}S</code> Format &amp; save (user &gt; plugin &gt; LSP)
+              </li>
+              <li>
+                <code>F12</code> / <code>{modSymbol}Click</code> Go to definition
               </li>
               <li>
                 <code>{modSymbol}D</code> / <code>Alt+Click</code> Multi-cursor

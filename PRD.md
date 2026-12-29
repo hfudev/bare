@@ -78,10 +78,10 @@ Every formatting pass is guarded by a document version check so slow runs never 
 - [x] User-configured external CLI (`stdin -> stdout`) format-on-save with document version guard, `trimTrailingWhitespace`, and `insertFinalNewline` (plugin and LSP layers added in Step 3).
 
 ### Step 3 — Declarative Plugins & Unified LSP Client
-- [ ] Load declarative `Theme` JSON plugins from `~/.config/bare/plugins/themes/`.
-- [ ] Load declarative `LSP` `[lsp]` manifests (plus optional syntax grammar) from `~/.config/bare/plugins/languages/`.
-- [ ] Load declarative `Formatter` `[formatter]` manifests from `~/.config/bare/plugins/formatters/` and combined language `plugin.toml` files, wired into format-on-save precedence (user config override > `Formatter` plugin > LSP fallback) with document version guard and `timeout_ms`.
-- [ ] Implement unified Rust LSP client supporting completion, hover, go-to-definition, diagnostics, and `textDocument/formatting` fallback.
+- [x] Load declarative `Theme` JSON plugins from `~/.config/bare/plugins/themes/`.
+- [x] Load declarative `LSP` `[lsp]` manifests (plus optional syntax grammar) from `~/.config/bare/plugins/languages/`.
+- [x] Load declarative `Formatter` `[formatter]` manifests from `~/.config/bare/plugins/formatters/` and combined language `plugin.toml` files, wired into format-on-save precedence (user config override > `Formatter` plugin > LSP fallback) with document version guard and `timeout_ms`.
+- [x] Implement unified Rust LSP client supporting completion, hover, go-to-definition, diagnostics, and `textDocument/formatting` fallback.
 
 ### Step 4 — CLI Handoff, Keymap Polish & Bundling
 - [ ] Support `bare .` and `bare file:line:col` single-instance handoff to the running GUI window.
@@ -90,15 +90,15 @@ Every formatting pass is guarded by a document version check so slow runs never 
 
 ## 6. Current Status / Agent Handoff
 
-- **Current step:** Step 2 complete — ready for Step 3.
-- **Last commit:** `feat(editor): add CodeMirror 6 editor, file tree, quick open, and search UI` (following `553e3ba` `feat(desktop): add gitignore-aware workspace, search, and CLI formatter backend` and `4ec54d9` `fix(terminal): keep Canvas input focused and answer VT device queries`).
+- **Current step:** Step 3 complete — ready for Step 4.
+- **Last commit:** `feat(desktop): wire declarative themes, grammars, and LSP UI into CodeMirror 6` (following `feat(plugins,lsp): add declarative plugin loader, unified Rust LSP client, and 3-tier formatter`).
 - **Completed:**
-  - Step 2 backend (`553e3ba`): `src-tauri/src/workspace.rs` (`.gitignore`-aware `list_directory`, `list_project_files`, `search_project_text`, `read_file_text`, `write_file_text`, and `stat_file_change` with FNV-1a content fingerprint and `.git` exclusion) and `src-tauri/src/formatter.rs` (`~/.config/bare/settings.json` loader/creator, CRLF-preserving whitespace hygiene, and `tokio::process` external CLI `stdin -> stdout` formatter with `{file}` placeholder and `timeout_ms` enforcement), wired as Tauri commands in `src-tauri/src/lib.rs`.
-  - Step 2 frontend (`feat(editor): ...`): CodeMirror 6 packages installed, `src/lib/languages.ts` language detection/extensions, `CodeMirrorEditor.tsx` (per-tab preserved `EditorState`, multi-cursor `Mod+D` / `Alt+Click`, custom light/dark `HighlightStyle`, programmatic sync annotation, `Mod+S` save), `EditorPanel.tsx` (tabs, dirty/conflict indicators, inline disk conflict banner, notice pill, Settings button), `FileTree.tsx`, `ProjectSearch.tsx` (`Mod+Shift+F`), `QuickOpenDialog.tsx` (`Mod+P` native `<dialog closedby="any">` with WKWebView light-dismiss fallback), updated `ProjectSidebar.tsx` (`Files`/`Search` split), and `App.tsx` (per-project editor tabs, document version-guarded format-on-save, and window-focus + 1.5s external disk change polling).
-- **Verified checks (Step 2):**
-  - `cargo test --workspace` — passed (6 `bare-protocol`, 3 `bare-server` unit, 2 `ipc_lifecycle`, 3 `terminals`, 5 `bare-desktop` unit tests; 0 failed).
+  - Step 3 backend (`src-tauri/src/plugins.rs`, `src-tauri/src/lsp.rs`, `src-tauri/src/formatter.rs`, `src-tauri/src/lib.rs`): declarative-only plugin loader for `Theme` JSON (VS Code `colors`/`tokenColors` compatible), `[lsp]` language manifests (with `initialization_options`, `root_markers`, venv/env binary resolution, and optional `.tmLanguage.json` grammar), and `[formatter]` manifests (standalone or combined with `fix_args` and `timeout_ms`); unified Rust JSON-RPC 2.0 stdio LSP client (`initialize`, `didOpen`/`didChange`/`didSave`/`didClose`, `hover`, `completion`, `definition`, `publishDiagnostics` -> `bare://lsp-diagnostics`, `formatting`, `shutdown` on exit); strict 3-tier format-on-save precedence (user config override > `Formatter` plugin > LSP fallback) with document version guard.
+  - Step 3 frontend (`src/lib/themes.ts`, `src/lib/grammars.ts`, `src/components/CodeMirrorEditor.tsx`, `src/components/EditorPanel.tsx`, `src/components/StatusBar.tsx`, `src/App.tsx`): live CSS/HighlightStyle theme switcher persisted to `settings.json`, `Reload Plugins` button, TextMate `StreamLanguage` fallback highlighter, CodeMirror `@codemirror/lint` diagnostics & gutter, LSP hover tooltips, autocompletion, `F12` / `Mod+Click` go-to-definition (`Alt+Click` / `Mod+D` kept for multi-cursor), and status bar plugin counts.
+- **Verified checks (Step 3):**
+  - `cargo test --workspace` — passed (6 `bare-protocol`, 3 `bare-server` unit, 2 `ipc_lifecycle`, 3 `terminals`, 11 `bare-desktop` unit including plugin loader, mock stdio LSP lifecycle, and 3-tier formatter precedence; 0 failed).
   - `cargo clippy --workspace --all-targets -- -D warnings` — passed cleanly.
-  - `pnpm build` (`tsc --noEmit && vite build`) — passed cleanly (`dist/index.html` 0.44 kB, CSS 18.57 kB, JS 954.80 kB, built in 99ms).
+  - `pnpm build` (`tsc --noEmit && vite build`) — passed cleanly (`dist/index.html` 0.44 kB, CSS 19.56 kB, JS 1,022.93 kB, built in 121ms).
   - `cargo build --workspace` — passed cleanly (built `bare`, `bare-server`, `bare-desktop`).
 - **Known notes:** `src-tauri/icons/icon.png` is a valid 64x64 8-bit RGBA placeholder icon; `src-tauri/gen/schemas/` is generated at build time and gitignored. Isolated `BARE_SOCKET` daemons store project metadata in `<socket_path>.projects.json` so tests and smoke checks do not touch the user's real registry.
-- **Exact next step:** Begin Step 3 — load declarative `Theme` JSON plugins (`~/.config/bare/plugins/themes/`), declarative `LSP` `[lsp]` manifests (`~/.config/bare/plugins/languages/`), declarative `Formatter` `[formatter]` manifests (`~/.config/bare/plugins/formatters/` and combined language `plugin.toml`), and implement the unified Rust LSP client supporting completion, hover, go-to-definition, diagnostics, and `textDocument/formatting` fallback under the strict format-on-save precedence (user config override > `Formatter` plugin > LSP fallback).
+- **Exact next step:** Begin Step 4 — support `bare .` and `bare file:line:col` single-instance handoff to the running GUI window, polish `Mod` keymap defaults and macOS-native ergonomics inside the thin `#[cfg(target_os = "macos")]` layer, and produce a clean macOS `.app` bundle via Tauri bundling.

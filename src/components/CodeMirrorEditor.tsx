@@ -1,4 +1,9 @@
-import { closeBrackets, closeBracketsKeymap } from "@codemirror/autocomplete";
+import {
+  autocompletion,
+  closeBrackets,
+  closeBracketsKeymap,
+  type CompletionContext,
+} from "@codemirror/autocomplete";
 import {
   defaultKeymap,
   history,
@@ -11,6 +16,11 @@ import {
   indentOnInput,
   syntaxHighlighting,
 } from "@codemirror/language";
+import {
+  type Diagnostic,
+  lintGutter,
+  setDiagnostics,
+} from "@codemirror/lint";
 import { searchKeymap } from "@codemirror/search";
 import {
   Annotation,
@@ -25,6 +35,7 @@ import {
   EditorView,
   highlightActiveLine,
   highlightActiveLineGutter,
+  hoverTooltip,
   keymap,
   lineNumbers,
   rectangularSelection,
@@ -32,8 +43,18 @@ import {
 import { tags as t } from "@lezer/highlight";
 import { useEffect, useRef, useState } from "react";
 
-import { isMacPlatform } from "../lib/bareApi";
+import {
+  type GrammarPlugin,
+  isMacPlatform,
+  lspCompletion,
+  type LspDiagnostic,
+  lspGotoDefinition,
+  lspHover,
+  type LspLocation,
+  type ThemePlugin,
+} from "../lib/bareApi";
 import { languageExtensionFor } from "../lib/languages";
+import { buildThemeHighlightStyle } from "../lib/themes";
 
 export interface JumpTarget {
   line: number;
@@ -47,9 +68,15 @@ interface CodeMirrorEditorProps {
   filePath: string;
   language: string;
   content: string;
+  projectRoot: string | null;
+  isDesktop: boolean;
+  activeTheme: ThemePlugin | null;
+  grammarPlugin: GrammarPlugin | null;
+  diagnostics: LspDiagnostic[];
   jumpTarget: JumpTarget | null;
   onChange: (tabId: string, nextContent: string) => void;
   onSave: (tabId: string) => void;
+  onGotoLocation: (location: LspLocation) => void;
 }
 
 const programmaticAnnotation = Annotation.define<boolean>();
@@ -78,7 +105,19 @@ const DARK_HIGHLIGHT = HighlightStyle.define([
   { tag: [t.invalid], color: "#f07178" },
 ]);
 
-function editorThemeExtension(isDark: boolean): Extension {
+function editorThemeExtension(
+  isDark: boolean,
+  activeTheme: ThemePlugin | null,
+): Extension {
+  const effectiveDark = activeTheme
+    ? activeTheme.appearance === "dark"
+    : isDark;
+  const customHighlight = activeTheme
+    ? buildThemeHighlightStyle(activeTheme)
+    : null;
+  const highlight =
+    customHighlight ?? (effectiveDark ? DARK_HIGHLIGHT : LIGHT_HIGHLIGHT);
+
   return [
     EditorView.theme(
       {
@@ -105,14 +144,18 @@ function editorThemeExtension(isDark: boolean): Extension {
           userSelect: "none",
         },
         ".cm-activeLine": {
-          backgroundColor: isDark ? "rgba(255,255,255,0.035)" : "rgba(0,0,0,0.028)",
+          backgroundColor: effectiveDark
+            ? "rgba(255,255,255,0.035)"
+            : "rgba(0,0,0,0.028)",
         },
         ".cm-activeLineGutter": {
           backgroundColor: "transparent",
           color: "var(--fg-primary)",
         },
         ".cm-selectionBackground, &.cm-focused .cm-selectionBackground": {
-          backgroundColor: isDark ? "rgba(97,175,239,0.28)" : "rgba(29,78,216,0.16)",
+          backgroundColor: effectiveDark
+            ? "rgba(97,175,239,0.28)"
+            : "rgba(29,78,216,0.16)",
         },
         ".cm-cursor, .cm-dropCursor": {
           borderLeftColor: "var(--accent-color)",
@@ -130,15 +173,59 @@ function editorThemeExtension(isDark: boolean): Extension {
           outline: "none",
         },
       },
-      { dark: isDark },
+      { dark: effectiveDark },
     ),
-    syntaxHighlighting(isDark ? DARK_HIGHLIGHT : LIGHT_HIGHLIGHT),
+    syntaxHighlighting(highlight),
   ];
 }
 
+function toCodeMirrorDiagnostics(
+  view: EditorView,
+  items: LspDiagnostic[],
+): Diagnostic[] {
+  const doc = view.state.doc;
+  if (doc.lines === 0) {
+    return [];
+  }
+
+  return items.map((item) => {
+    const startLineNum = Math.max(1, Math.min(item.start_line + 1, doc.lines));
+    const endLineNum = Math.max(startLineNum, Math.min(item.end_line + 1, doc.lines));
+    const startLine = doc.line(startLineNum);
+    const endLine = doc.line(endLineNum);
+    const from = Math.min(
+      startLine.from + Math.max(0, item.start_col),
+      startLine.to,
+    );
+    let to = Math.min(endLine.from + Math.max(0, item.end_col), endLine.to);
+    if (to < from) {
+      to = from;
+    }
+    if (to === from && to < doc.length) {
+      to += 1;
+    }
+
+    const severity: Diagnostic["severity"] =
+      item.severity === 1 ? "error" : item.severity === 2 ? "warning" : "info";
+    return {
+      from,
+      to,
+      severity,
+      source: item.source ?? undefined,
+      message: item.message,
+    };
+  });
+}
+
+function posToLsp(view: EditorView, pos: number): { line: number; col: number } {
+  const clamped = Math.max(0, Math.min(pos, view.state.doc.length));
+  const line = view.state.doc.lineAt(clamped);
+  return { line: line.number - 1, col: clamped - line.from };
+}
+
 /**
- * CodeMirror 6 wrapper preserving per-tab `EditorState` (undo history, cursors, scroll)
- * across tab and project switches while supporting programmatic disk/format sync.
+ * CodeMirror 6 wrapper preserving per-tab `EditorState`, declarative theme/grammar support,
+ * multi-cursor editing (`Alt+Click` / `Mod+D`), and unified LSP hover/completion/definition/lint.
  */
 export function CodeMirrorEditor({
   tabId,
@@ -146,22 +233,39 @@ export function CodeMirrorEditor({
   filePath,
   language,
   content,
+  projectRoot,
+  isDesktop,
+  activeTheme,
+  grammarPlugin,
+  diagnostics,
   jumpTarget,
   onChange,
   onSave,
+  onGotoLocation,
 }: CodeMirrorEditorProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
   const statesRef = useRef<Map<string, EditorState>>(new Map());
   const themeCompartmentRef = useRef(new Compartment());
+  const languageCompartmentRef = useRef(new Compartment());
   const activeTabIdRef = useRef(tabId);
+  const filePathRef = useRef(filePath);
+  const languageRef = useRef(language);
+  const projectRootRef = useRef(projectRoot);
+  const isDesktopRef = useRef(isDesktop);
   const onChangeRef = useRef(onChange);
   const onSaveRef = useRef(onSave);
+  const onGotoLocationRef = useRef(onGotoLocation);
   const lastJumpNonceRef = useRef<number | null>(null);
 
   activeTabIdRef.current = tabId;
+  filePathRef.current = filePath;
+  languageRef.current = language;
+  projectRootRef.current = projectRoot;
+  isDesktopRef.current = isDesktop;
   onChangeRef.current = onChange;
   onSaveRef.current = onSave;
+  onGotoLocationRef.current = onGotoLocation;
 
   const [isDark, setIsDark] = useState(() =>
     window.matchMedia("(prefers-color-scheme: dark)").matches,
@@ -175,29 +279,150 @@ export function CodeMirrorEditor({
     return () => media.removeEventListener("change", listener);
   }, []);
 
-  const buildState = (docText: string, lang: string, path: string): EditorState => {
+  const triggerGotoDefinition = (view: EditorView, pos: number) => {
+    if (!isDesktopRef.current) {
+      return;
+    }
+    const { line, col } = posToLsp(view, pos);
+    void lspGotoDefinition(
+      filePathRef.current,
+      languageRef.current,
+      view.state.doc.toString(),
+      line,
+      col,
+      projectRootRef.current,
+    )
+      .then((location) => {
+        if (location) {
+          onGotoLocationRef.current(location);
+        }
+      })
+      .catch(() => {});
+  };
+
+  const lspCompletionSource = async (context: CompletionContext) => {
+    if (!isDesktopRef.current) {
+      return null;
+    }
+    const word = context.matchBefore(/[\w$]+/);
+    if ((!word || word.from === word.to) && !context.explicit) {
+      return null;
+    }
+    const { line, col } = posToLsp(context.view!, context.pos);
+    try {
+      const items = await lspCompletion(
+        filePathRef.current,
+        languageRef.current,
+        context.state.doc.toString(),
+        line,
+        col,
+        projectRootRef.current,
+      );
+      if (items.length === 0) {
+        return null;
+      }
+      return {
+        from: word ? word.from : context.pos,
+        options: items.map((item) => ({
+          label: item.label,
+          detail: item.detail ?? undefined,
+          info: item.documentation ?? undefined,
+          apply: item.insert_text ?? item.label,
+        })),
+      };
+    } catch {
+      return null;
+    }
+  };
+
+  const lspHoverExtension = hoverTooltip(async (view, pos) => {
+    if (!isDesktopRef.current) {
+      return null;
+    }
+    const { line, col } = posToLsp(view, pos);
+    try {
+      const result = await lspHover(
+        filePathRef.current,
+        languageRef.current,
+        view.state.doc.toString(),
+        line,
+        col,
+        projectRootRef.current,
+      );
+      if (!result || !result.contents.trim()) {
+        return null;
+      }
+      return {
+        pos,
+        above: true,
+        create() {
+          const dom = document.createElement("div");
+          dom.className = "cm-lsp-hover";
+          dom.textContent = result.contents;
+          return { dom };
+        },
+      };
+    } catch {
+      return null;
+    }
+  });
+
+  const buildState = (
+    docText: string,
+    lang: string,
+    path: string,
+    grammar: GrammarPlugin | null,
+  ): EditorState => {
     const extensions: Extension[] = [
       lineNumbers(),
       highlightActiveLine(),
       highlightActiveLineGutter(),
+      lintGutter(),
       history(),
       drawSelection(),
       EditorState.allowMultipleSelections.of(true),
       rectangularSelection(),
       crosshairCursor(),
-      EditorView.clickAddsSelectionRange.of(
-        (event) => event.altKey || (isMac ? event.metaKey : event.ctrlKey),
-      ),
+      // Alt+Click adds extra cursors; Mod+Click triggers LSP Go-to-Definition.
+      EditorView.clickAddsSelectionRange.of((event) => event.altKey),
+      EditorView.domEventHandlers({
+        mousedown(event, view) {
+          const mod = isMac ? event.metaKey : event.ctrlKey;
+          if (!mod || event.button !== 0 || event.altKey || event.shiftKey) {
+            return false;
+          }
+          const pos = view.posAtCoords({ x: event.clientX, y: event.clientY });
+          if (pos === null) {
+            return false;
+          }
+          event.preventDefault();
+          triggerGotoDefinition(view, pos);
+          return true;
+        },
+      }),
       bracketMatching(),
       closeBrackets(),
       indentOnInput(),
-      languageExtensionFor(lang, path),
-      themeCompartmentRef.current.of(editorThemeExtension(isDark)),
+      autocompletion({ override: [lspCompletionSource] }),
+      lspHoverExtension,
+      languageCompartmentRef.current.of(
+        languageExtensionFor(lang, path, grammar),
+      ),
+      themeCompartmentRef.current.of(
+        editorThemeExtension(isDark, activeTheme),
+      ),
       keymap.of([
         {
           key: "Mod-s",
           run: () => {
             onSaveRef.current(activeTabIdRef.current);
+            return true;
+          },
+        },
+        {
+          key: "F12",
+          run: (view) => {
+            triggerGotoDefinition(view, view.state.selection.main.head);
             return true;
           },
         },
@@ -217,7 +442,10 @@ export function CodeMirrorEditor({
         if (isProgrammatic) {
           return;
         }
-        onChangeRef.current(activeTabIdRef.current, update.state.doc.toString());
+        onChangeRef.current(
+          activeTabIdRef.current,
+          update.state.doc.toString(),
+        );
       }),
     ];
 
@@ -232,7 +460,8 @@ export function CodeMirrorEditor({
     }
 
     const initialState =
-      statesRef.current.get(tabId) ?? buildState(content, language, filePath);
+      statesRef.current.get(tabId) ??
+      buildState(content, language, filePath, grammarPlugin);
     statesRef.current.set(tabId, initialState);
 
     const view = new EditorView({
@@ -246,7 +475,6 @@ export function CodeMirrorEditor({
       view.destroy();
       viewRef.current = null;
     };
-    // Intentionally run once per mounted editor instance; tab switching is handled below.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -273,15 +501,20 @@ export function CodeMirrorEditor({
 
     let nextState = statesRef.current.get(tabId);
     if (!nextState) {
-      nextState = buildState(content, language, filePath);
+      nextState = buildState(content, language, filePath, grammarPlugin);
       statesRef.current.set(tabId, nextState);
     }
 
     view.setState(nextState);
     view.dispatch({
-      effects: themeCompartmentRef.current.reconfigure(
-        editorThemeExtension(isDark),
-      ),
+      effects: [
+        themeCompartmentRef.current.reconfigure(
+          editorThemeExtension(isDark, activeTheme),
+        ),
+        languageCompartmentRef.current.reconfigure(
+          languageExtensionFor(language, filePath, grammarPlugin),
+        ),
+      ],
       annotations: programmaticAnnotation.of(true),
     });
 
@@ -292,7 +525,10 @@ export function CodeMirrorEditor({
       );
       view.dispatch({
         changes: { from: 0, to: view.state.doc.length, insert: content },
-        selection: EditorSelection.create(nextRanges, view.state.selection.mainIndex),
+        selection: EditorSelection.create(
+          nextRanges,
+          view.state.selection.mainIndex,
+        ),
         annotations: programmaticAnnotation.of(true),
       });
     }
@@ -315,12 +551,15 @@ export function CodeMirrorEditor({
     );
     view.dispatch({
       changes: { from: 0, to: current.length, insert: content },
-      selection: EditorSelection.create(nextRanges, view.state.selection.mainIndex),
+      selection: EditorSelection.create(
+        nextRanges,
+        view.state.selection.mainIndex,
+      ),
       annotations: programmaticAnnotation.of(true),
     });
   }, [content, tabId]);
 
-  // Reconfigure colors immediately when OS light/dark mode changes.
+  // Reconfigure colors immediately when OS scheme or selected Theme plugin changes.
   useEffect(() => {
     const view = viewRef.current;
     if (!view) {
@@ -328,13 +567,40 @@ export function CodeMirrorEditor({
     }
     view.dispatch({
       effects: themeCompartmentRef.current.reconfigure(
-        editorThemeExtension(isDark),
+        editorThemeExtension(isDark, activeTheme),
       ),
       annotations: programmaticAnnotation.of(true),
     });
-  }, [isDark]);
+  }, [activeTheme, isDark]);
 
-  // Jump to requested line/column (e.g. from project search).
+  // Reconfigure grammar extension if plugins are reloaded.
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view) {
+      return;
+    }
+    view.dispatch({
+      effects: languageCompartmentRef.current.reconfigure(
+        languageExtensionFor(language, filePath, grammarPlugin),
+      ),
+      annotations: programmaticAnnotation.of(true),
+    });
+  }, [filePath, grammarPlugin, language]);
+
+  // Push LSP diagnostics into CodeMirror lint view and gutter.
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view) {
+      return;
+    }
+    const mapped = toCodeMirrorDiagnostics(view, diagnostics);
+    view.dispatch({
+      ...setDiagnostics(view.state, mapped),
+      annotations: programmaticAnnotation.of(true),
+    });
+  }, [diagnostics, tabId, content]);
+
+  // Jump to requested line/column (from project search or LSP go-to-definition).
   useEffect(() => {
     const view = viewRef.current;
     if (!view || !jumpTarget || lastJumpNonceRef.current === jumpTarget.nonce) {
