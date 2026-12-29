@@ -183,6 +183,12 @@ async fn kill_terminal(terminal_id: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+async fn clear_terminal(terminal_id: String) -> Result<(), String> {
+    run_blocking(move |endpoint| with_server(&endpoint, |ep| client::clear_terminal(ep, &terminal_id)))
+        .await
+}
+
+#[tauri::command]
 async fn set_active_terminal(project_id: String, terminal_id: String) -> Result<(), String> {
     run_blocking(move |endpoint| {
         with_server(&endpoint, |ep| {
@@ -631,6 +637,7 @@ pub fn run() {
             list_terminals,
             create_terminal,
             kill_terminal,
+            clear_terminal,
             set_active_terminal,
             send_terminal_input,
             resize_terminal,

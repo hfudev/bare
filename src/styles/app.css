@@ -78,6 +78,9 @@
     --bg-pane: var(--bg-pane-light);
     --bg-subtle: var(--bg-subtle-light);
     --bg-banner: var(--bg-banner-light);
+    --term-bg: #fbfbfc;
+    --term-fg: #1d1d22;
+    --term-cursor: #1d1d22;
     --fg-primary: var(--fg-primary-light);
     --fg-secondary: var(--fg-secondary-light);
     --fg-muted: var(--fg-muted-light);
@@ -96,6 +99,9 @@
       --bg-pane: var(--bg-pane-dark);
       --bg-subtle: var(--bg-subtle-dark);
       --bg-banner: var(--bg-banner-dark);
+      --term-bg: #161619;
+      --term-fg: #e8e8ec;
+      --term-cursor: #e8e8ec;
       --fg-primary: var(--fg-primary-dark);
       --fg-secondary: var(--fg-secondary-dark);
       --fg-muted: var(--fg-muted-dark);
@@ -111,6 +117,9 @@
       --bg-pane: light-dark(var(--bg-pane-light), var(--bg-pane-dark));
       --bg-subtle: light-dark(var(--bg-subtle-light), var(--bg-subtle-dark));
       --bg-banner: light-dark(var(--bg-banner-light), var(--bg-banner-dark));
+      --term-bg: light-dark(#fbfbfc, #161619);
+      --term-fg: light-dark(#1d1d22, #e8e8ec);
+      --term-cursor: light-dark(#1d1d22, #e8e8ec);
       --fg-primary: light-dark(var(--fg-primary-light), var(--fg-primary-dark));
       --fg-secondary: light-dark(
         var(--fg-secondary-light),
@@ -175,6 +184,8 @@
     border-block-start: 1px solid var(--border-color);
     min-block-size: 0;
     min-inline-size: 0;
+    user-select: none;
+    -webkit-user-select: none;
   }
 }
 
@@ -585,19 +596,58 @@
     font-size: 12px;
   }
 
-  .terminal-canvas-wrap {
+  .terminal-viewport {
     position: relative;
     flex: 1;
     min-block-size: 0;
     min-inline-size: 0;
     overflow: hidden;
+    outline: none;
+    background-color: var(--term-bg);
+    color: var(--term-fg);
+    font-family: var(--font-mono);
+    font-size: 13px;
     cursor: text;
   }
 
-  .terminal-canvas {
-    display: block;
-    inline-size: 100%;
+  .terminal-screen {
+    box-sizing: border-box;
+    padding: 8px 10px;
     block-size: 100%;
+    overflow: hidden;
+    white-space: pre;
+    font-variant-ligatures: none;
+    user-select: text;
+    -webkit-user-select: text;
+  }
+
+  .terminal-line {
+    overflow: hidden;
+  }
+
+  .terminal-cursor {
+    position: absolute;
+    inset-block-start: 0;
+    inset-inline-start: 0;
+    box-sizing: border-box;
+    border: 1px solid var(--term-cursor);
+    pointer-events: none;
+  }
+
+  .terminal-cursor--focused {
+    border: 0;
+    background-color: var(--term-cursor);
+    opacity: 0.72;
+  }
+
+  .terminal-measure {
+    position: absolute;
+    visibility: hidden;
+    pointer-events: none;
+    white-space: pre;
+    font-family: var(--font-mono);
+    font-size: 13px;
+    font-variant-ligatures: none;
   }
 
   .terminal-input-sink {

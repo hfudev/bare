@@ -11,6 +11,7 @@ import { type ConnectionState, StatusBar } from "./components/StatusBar";
 import { TerminalPanel } from "./components/TerminalPanel";
 import {
   basename,
+  clearTerminal,
   closeProject,
   createPreviewSnapshot,
   createTerminal,
@@ -57,6 +58,12 @@ import {
   writeFileText,
 } from "./lib/bareApi";
 import { findMatchingGrammar } from "./lib/grammars";
+import {
+  type AppAction,
+  dispatchFocusedCommand,
+  dispatchGlobalCommand,
+  matchAppShortcut,
+} from "./lib/keymaps";
 import { detectLanguageId } from "./lib/languages";
 import { applyThemePlugin } from "./lib/themes";
 
@@ -167,8 +174,6 @@ export function App() {
   const [diagnosticsByPath, setDiagnosticsByPath] = useState<
     Record<string, LspDiagnostic[]>
   >({});
-  const [editorFocusTrigger, setEditorFocusTrigger] = useState(0);
-  const [terminalFocusTrigger, setTerminalFocusTrigger] = useState(0);
 
   const selectionVersionRef = useRef(0);
   const activeTerminalIdRef = useRef<string | null>(activeTerminalId);
@@ -179,6 +184,8 @@ export function App() {
   editorByProjectRef.current = editorByProject;
   const projectsRef = useRef(projects);
   projectsRef.current = projects;
+  const terminalsRef = useRef(terminals);
+  terminalsRef.current = terminals;
   const savingPathsRef = useRef<Set<string>>(new Set());
   const lspChangeTimersRef = useRef<Map<string, number>>(new Map());
   const noticeTimerRef = useRef<number | null>(null);
@@ -1031,6 +1038,19 @@ export function App() {
     [activeTerminalId, isDesktop],
   );
 
+  const handleClearTerminal = useCallback(() => {
+    if (!isDesktop || !activeTerminalId) {
+      return;
+    }
+    const id = activeTerminalId;
+    setScrollOffset(0);
+    void subscribeTerminal(id, 0).catch(() => {});
+    void clearTerminal(id).catch(() => {
+      // Fallback for an older running bare-server without Request::ClearTerminal.
+      handleTerminalInput("\x0c");
+    });
+  }, [activeTerminalId, handleTerminalInput, isDesktop]);
+
   const handlePing = useCallback(async () => {
     setBusy(true);
     setError(null);
@@ -1110,7 +1130,23 @@ export function App() {
   }, []);
 
   const runAppAction = useCallback(
-    (action: string) => {
+    (action: AppAction) => {
+      if (typeof action !== "string") {
+        if (action.type === "select-project") {
+          const target = projectsRef.current[action.index];
+          if (target) {
+            void handleSelectProject(target.id);
+          }
+        } else {
+          const target = terminalsRef.current[action.index];
+          if (target) {
+            handleSelectTerminal(target.id);
+            dispatchGlobalCommand("focus-terminal");
+          }
+        }
+        return;
+      }
+
       switch (action) {
         case "settings":
           void handleOpenSettings();
@@ -1137,28 +1173,35 @@ export function App() {
           }
           break;
         }
+        case "select-all": {
+          if (dispatchFocusedCommand("select-all")) {
+            return;
+          }
+          const active = document.activeElement;
+          if (
+            active instanceof HTMLInputElement ||
+            active instanceof HTMLTextAreaElement
+          ) {
+            active.select();
+          } else {
+            document.execCommand("selectAll");
+          }
+          break;
+        }
         case "search-project":
           setSidebarMode("search");
           setSearchFocusSeq((seq) => seq + 1);
-          break;
-        case "new-terminal":
-          void handleCreateTerminal();
-          break;
-        case "focus-terminal":
-          setTerminalFocusTrigger((seq) => seq + 1);
-          break;
-        case "focus-editor":
-          setEditorFocusTrigger((seq) => seq + 1);
           break;
       }
     },
     [
       getActiveTabPath,
       handleCloseTab,
-      handleCreateTerminal,
       handleOpenPicker,
       handleOpenSettings,
       handleSaveTab,
+      handleSelectProject,
+      handleSelectTerminal,
     ],
   );
 
@@ -1176,77 +1219,31 @@ export function App() {
   });
 
   // Listen for native macOS menu bar commands.
-  useTauriSubscription(isDesktop, listenMenuActions, runAppAction);
+  useTauriSubscription(isDesktop, listenMenuActions, (action) => {
+    runAppAction(action as AppAction);
+  });
 
-  // Global cross-platform `Mod` shortcuts (skip when a native menu accelerator already handled it).
+  // Global cross-platform `Mod` shortcuts run in the capture phase so child panes never need
+  // negative shortcut blacklists.
   useEffect(() => {
     const isMac = isMacPlatform();
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented) {
         return;
       }
-      const mod = isMac ? event.metaKey : event.ctrlKey;
-      if (!mod || event.altKey) {
+      const action = matchAppShortcut(event, isMac);
+      if (!action) {
         return;
       }
-      const key = event.key.toLowerCase();
-
-      if (!event.shiftKey) {
-        const actionByKey: Record<string, string> = {
-          ",": "settings",
-          "`": "focus-terminal",
-          e: "focus-editor",
-          p: "quick-open",
-          s: "save",
-          w: "close-tab",
-        };
-        const action = actionByKey[key];
-        if (action) {
-          event.preventDefault();
-          runAppAction(action);
-          return;
-        }
-        if (event.key >= "1" && event.key <= "9") {
-          const target = projects[Number(event.key) - 1];
-          if (target) {
-            event.preventDefault();
-            void handleSelectProject(target.id);
-          }
-        }
-        return;
-      }
-
-      if (key === "f") {
-        event.preventDefault();
-        runAppAction("search-project");
-      } else if (key === "t") {
-        event.preventDefault();
-        runAppAction("new-terminal");
-      } else if (key === "o") {
-        event.preventDefault();
-        runAppAction("open-folder");
-      } else if (
-        event.key === "[" ||
-        event.key === "{" ||
-        event.key === "]" ||
-        event.key === "}"
-      ) {
-        const pid = activeProjectIdRef.current;
-        const state = pid ? editorByProjectRef.current[pid] : null;
-        if (state && state.tabs.length > 1 && state.activePath) {
-          event.preventDefault();
-          const idx = state.tabs.findIndex((t) => t.path === state.activePath);
-          const dir = event.key === "[" || event.key === "{" ? -1 : 1;
-          const next =
-            state.tabs[(idx + dir + state.tabs.length) % state.tabs.length];
-          handleSelectTab(next.path);
-        }
-      }
+      event.preventDefault();
+      event.stopPropagation();
+      runAppAction(action);
     };
 
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [handleSelectProject, handleSelectTab, projects, runAppAction]);
+    window.addEventListener("keydown", onKeyDown, { capture: true });
+    return () =>
+      window.removeEventListener("keydown", onKeyDown, { capture: true });
+  }, [runAppAction]);
 
   return (
     <div className="app-shell">
@@ -1296,7 +1293,6 @@ export function App() {
             activeTheme={activeTheme}
             grammarPlugin={activeGrammar}
             diagnostics={activeDiagnostics}
-            focusTrigger={editorFocusTrigger}
             jumpTarget={jumpTarget}
             notice={editorNotice}
             isDesktop={isDesktop}
@@ -1319,11 +1315,11 @@ export function App() {
             activeTerminalId={activeTerminalId}
             snapshot={snapshot}
             scrollOffset={scrollOffset}
-            focusTrigger={terminalFocusTrigger}
             isDesktop={isDesktop}
             onSelectTerminal={handleSelectTerminal}
             onCreateTerminal={() => void handleCreateTerminal()}
             onKillTerminal={(id) => void handleKillTerminal(id)}
+            onClearTerminal={handleClearTerminal}
             onInput={handleTerminalInput}
             onResize={handleTerminalResize}
             onScrollChange={handleScrollChange}

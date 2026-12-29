@@ -33,7 +33,6 @@ interface EditorPanelProps {
   activeTheme: ThemePlugin | null;
   grammarPlugin: GrammarPlugin | null;
   diagnostics: LspDiagnostic[];
-  focusTrigger?: number;
   jumpTarget: JumpTarget | null;
   notice: string | null;
   isDesktop: boolean;
@@ -60,7 +59,6 @@ export function EditorPanel({
   activeTheme,
   grammarPlugin,
   diagnostics,
-  focusTrigger = 0,
   jumpTarget,
   notice,
   isDesktop,
@@ -253,7 +251,6 @@ export function EditorPanel({
           activeTheme={activeTheme}
           grammarPlugin={grammarPlugin}
           diagnostics={diagnostics}
-          focusTrigger={focusTrigger}
           jumpTarget={jumpTarget}
           onChange={onChangeContent}
           onSave={onSaveTab}
@@ -275,19 +272,19 @@ export function EditorPanel({
             )}
             <ul className="milestone-list">
               <li>
-                <code>{modSymbol}P</code> Quick open file
+                <code>{modSymbol},</code> Settings
               </li>
               <li>
-                <code>{modSymbol}Shift+F</code> Search across project
+                <code>{modSymbol}1..9</code> Switch project ·{" "}
+                <code>{modSymbol}Shift+1..9</code> Switch terminal
               </li>
               <li>
-                <code>{modSymbol}S</code> Format &amp; save (user &gt; plugin &gt; LSP)
+                <code>{modSymbol}F</code> / <code>{modSymbol}Alt+F</code> Find &amp;
+                replace · <code>{modSymbol}Shift+F</code> Find in project
               </li>
               <li>
-                <code>F12</code> / <code>{modSymbol}Click</code> Go to definition
-              </li>
-              <li>
-                <code>{modSymbol}D</code> / <code>Alt+Click</code> Multi-cursor
+                <code>{modSymbol}P</code> Quick open ·{" "}
+                <code>{modSymbol}S</code> Format &amp; save
               </li>
             </ul>
           </div>

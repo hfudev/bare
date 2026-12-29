@@ -14,7 +14,7 @@ The repository is a single Cargo workspace paired with a Vite, React, and TypeSc
 - `crates/bare-server`: background daemon that owns the IPC socket and (in Step 1) `portable-pty` processes parsed through `vt100` (chosen over heavier VT crates for pure-Rust simplicity, zero GUI dependencies, and readability) with ~2000-line scrollback and a lightweight OSC 7 `cwd` tracker. Closing or reopening the GUI reconnects to `bare-server` and restores running per-project terminals instantaneously, while switching projects inside one window never kills active shells.
 - `crates/bare-cli`: `bare` CLI binary exposing `ping`, `status`, `projects`, `open <path>`, `server start`, and `server stop` (with auto-start when `bare-server` is reachable alongside the binary or on `PATH`).
 - `src-tauri/`: thin Tauri v2 shell exposing desktop commands backed by `bare-protocol`, native folder selection (`tauri-plugin-dialog`), and a single active `subscribe_terminal` event forwarder (`bare://terminal-snapshot`).
-- `src/`: minimal React + TypeScript UI shell with CSS-variable light/dark theming, single-window project switcher (`ProjectSidebar.tsx`), and a hand-rolled Canvas 2D terminal renderer (`TerminalCanvas.tsx`, zero external terminal UI libraries).
+- `src/`: minimal React + TypeScript UI shell with CSS-variable light/dark theming, single-window project switcher (`ProjectSidebar.tsx`), and a lightweight DOM terminal viewport (`TerminalView.tsx`, zero external terminal UI libraries).
 
 Step 0 keeps `bare-server` deliberately simple with synchronous `std::io` over `interprocess` local sockets so the wire protocol and daemon lifecycle are easy to read. Step 1 will introduce `tokio` inside `bare-server` when concurrent PTY I/O and multi-client streaming are required.
 

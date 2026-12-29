@@ -30,7 +30,7 @@ pub fn build_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         "open-folder",
         "Open Project Folder…",
         true,
-        Some("Cmd+Shift+O"),
+        None::<&str>,
     )?;
     let quick_open = MenuItem::with_id(app, "quick-open", "Quick Open…", true, Some("Cmd+P"))?;
     let save = MenuItem::with_id(app, "save", "Save", true, Some("Cmd+S"))?;
@@ -48,6 +48,14 @@ pub fn build_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         ],
     )?;
 
+    let select_all = MenuItem::with_id(app, "select-all", "Select All", true, Some("Cmd+A"))?;
+    let search_project = MenuItem::with_id(
+        app,
+        "search-project",
+        "Find in Project",
+        true,
+        Some("Cmd+Shift+F"),
+    )?;
     let edit_menu = Submenu::with_items(
         app,
         "Edit",
@@ -59,48 +67,19 @@ pub fn build_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
             &PredefinedMenuItem::cut(app, None)?,
             &PredefinedMenuItem::copy(app, None)?,
             &PredefinedMenuItem::paste(app, None)?,
-            &PredefinedMenuItem::select_all(app, None)?,
-        ],
-    )?;
-
-    let search_project = MenuItem::with_id(
-        app,
-        "search-project",
-        "Find in Project",
-        true,
-        Some("Cmd+Shift+F"),
-    )?;
-    let new_terminal = MenuItem::with_id(
-        app,
-        "new-terminal",
-        "New Terminal",
-        true,
-        Some("Cmd+Shift+T"),
-    )?;
-    let focus_terminal = MenuItem::with_id(
-        app,
-        "focus-terminal",
-        "Focus Terminal",
-        true,
-        Some("Cmd+`"),
-    )?;
-    let focus_editor =
-        MenuItem::with_id(app, "focus-editor", "Focus Editor", true, Some("Cmd+E"))?;
-    let view_menu = Submenu::with_items(
-        app,
-        "View",
-        true,
-        &[
+            &select_all,
+            &PredefinedMenuItem::separator(app)?,
             &search_project,
-            &PredefinedMenuItem::separator(app)?,
-            &new_terminal,
-            &focus_terminal,
-            &focus_editor,
-            &PredefinedMenuItem::separator(app)?,
-            &PredefinedMenuItem::fullscreen(app, None)?,
         ],
     )?;
 
+    let close_window = MenuItem::with_id(
+        app,
+        "close-window",
+        "Close Window",
+        true,
+        Some("Cmd+Shift+W"),
+    )?;
     let window_menu = Submenu::with_items(
         app,
         "Window",
@@ -108,21 +87,25 @@ pub fn build_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         &[
             &PredefinedMenuItem::minimize(app, None)?,
             &PredefinedMenuItem::maximize(app, None)?,
-            &PredefinedMenuItem::close_window(app, None)?,
+            &PredefinedMenuItem::fullscreen(app, None)?,
+            &close_window,
         ],
     )?;
 
-    Menu::with_items(
-        app,
-        &[&app_menu, &file_menu, &edit_menu, &view_menu, &window_menu],
-    )
+    Menu::with_items(app, &[&app_menu, &file_menu, &edit_menu, &window_menu])
 }
 
 /// Forwards custom macOS menu item selections to the React shell.
 pub fn handle_menu_event(app: &AppHandle, id: &str) {
+    if id == "close-window" {
+        if let Some(window) = app.get_webview_window("main") {
+            let _ = window.close();
+        }
+        return;
+    }
     let action = match id {
-        "settings" | "open-folder" | "quick-open" | "save" | "close-tab" | "search-project"
-        | "new-terminal" | "focus-terminal" | "focus-editor" => id,
+        "settings" | "open-folder" | "quick-open" | "save" | "close-tab" | "select-all"
+        | "search-project" => id,
         _ => return,
     };
     let _ = app.emit(MENU_ACTION_EVENT, action);

@@ -9,6 +9,7 @@ import {
   history,
   historyKeymap,
   indentWithTab,
+  selectAll,
 } from "@codemirror/commands";
 import {
   bracketMatching,
@@ -21,7 +22,7 @@ import {
   lintGutter,
   setDiagnostics,
 } from "@codemirror/lint";
-import { searchKeymap } from "@codemirror/search";
+import { openSearchPanel, searchKeymap } from "@codemirror/search";
 import {
   Annotation,
   Compartment,
@@ -53,6 +54,7 @@ import {
   type LspLocation,
   type ThemePlugin,
 } from "../lib/bareApi";
+import { COMMAND_EVENT, type PaneCommand } from "../lib/keymaps";
 import { languageExtensionFor } from "../lib/languages";
 import { buildThemeHighlightStyle } from "../lib/themes";
 
@@ -73,7 +75,6 @@ interface CodeMirrorEditorProps {
   activeTheme: ThemePlugin | null;
   grammarPlugin: GrammarPlugin | null;
   diagnostics: LspDiagnostic[];
-  focusTrigger?: number;
   jumpTarget: JumpTarget | null;
   onChange: (tabId: string, nextContent: string) => void;
   onSave: (tabId: string) => void;
@@ -258,7 +259,6 @@ export function CodeMirrorEditor({
   activeTheme,
   grammarPlugin,
   diagnostics,
-  focusTrigger = 0,
   jumpTarget,
   onChange,
   onSave,
@@ -447,6 +447,10 @@ export function CodeMirrorEditor({
             return true;
           },
         },
+        {
+          key: "Mod-Alt-f",
+          run: openSearchPanel,
+        },
         ...closeBracketsKeymap,
         ...searchKeymap,
         ...historyKeymap,
@@ -593,12 +597,26 @@ export function CodeMirrorEditor({
     });
   }, [diagnostics, tabId, content]);
 
-  // Focus editor view when triggered via `Mod+E` or the macOS View menu.
+  // Handle declarative `select-all` command when the editor owns focus.
   useEffect(() => {
-    if (focusTrigger > 0) {
-      viewRef.current?.focus();
+    const host = hostRef.current;
+    if (!host) {
+      return;
     }
-  }, [focusTrigger]);
+
+    const onLocalCommand = (event: Event) => {
+      const command = (event as CustomEvent<PaneCommand>).detail;
+      if (command === "select-all" && viewRef.current) {
+        event.preventDefault();
+        selectAll(viewRef.current);
+      }
+    };
+
+    host.addEventListener(COMMAND_EVENT, onLocalCommand);
+    return () => {
+      host.removeEventListener(COMMAND_EVENT, onLocalCommand);
+    };
+  }, []);
 
   // Jump to requested line/column (from project search or LSP go-to-definition).
   useEffect(() => {

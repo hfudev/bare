@@ -92,7 +92,7 @@ export function ProjectSidebar({
               type="button"
               className="mini-button mini-button--accent"
               onClick={isDesktop ? onOpenPicker : () => onTogglePathForm(!pathFormOpen)}
-              title={`Open project (${modSymbol}Shift+O)`}
+              title="Open project folder"
               disabled={!isDesktop || busy}
             >
               + Open
@@ -144,7 +144,7 @@ export function ProjectSidebar({
           <div className="sidebar-empty">
             <p>No projects open.</p>
             <p className="sidebar-empty-hint">
-              Click <strong>+ Open</strong> or press <code>{modSymbol}Shift+O</code>.
+              Click <strong>+ Open</strong> to add a project.
             </p>
           </div>
         ) : (

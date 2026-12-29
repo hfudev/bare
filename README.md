@@ -8,14 +8,15 @@ A minimalist, macOS-first code editor with persistent daemon-backed terminals, d
 - `crates/bare-server`: async background daemon owning persistent `portable-pty` + `vt100` terminal sessions and CLI-to-GUI handoff routing.
 - `crates/bare-cli`: `bare` CLI (`bare .`, `bare file:line:col`, `ping`, `status`, `projects`, `open`, `server start`, `server stop`).
 - `src-tauri/`: Tauri v2 desktop wrapper with `.gitignore`-aware workspace/search, declarative plugin loader, unified Rust LSP client, 3-tier formatter, and a thin `#[cfg(target_os = "macos")]` layer.
-- `src/`: Vite, React, and TypeScript UI with CodeMirror 6 and a hand-rolled HiDPI Canvas 2D terminal renderer.
+- `src/`: Vite, React, and TypeScript UI with CodeMirror 6 and a lightweight DOM terminal viewport (`TerminalView.tsx`).
 
 ## CLI & Key Shortcuts
 
 - `bare .` / `bare path/to/file.rs:42:7`: opens the directory or file in the running GUI window (auto-starting `bare-server` and launching the app if needed).
-- `Mod+P` quick open, `Mod+Shift+F` project search, `Mod+S` format & save, `Mod+W` close tab, `Mod+Shift+[` / `]` cycle tabs.
-- `Mod+E` focus editor, ``Mod+` `` focus terminal, `Mod+Shift+T` new terminal, `Mod+Shift+O` open project, `Mod+1..9` switch projects, `Mod+,` settings.
-- `F12` / `Mod+Click` go to definition, `Alt+Click` / `Mod+D` multi-cursor.
+- `Mod+,` settings, `Mod+1..9` switch project (and its default terminal), `Mod+Shift+1..9` switch terminal within the project.
+- `Mod+P` quick open, `Mod+S` format & save, `Mod+W` close tab, `Mod+Shift+W` close window.
+- `Mod+F` / `Mod+Alt+F` find & replace in file, `Mod+Shift+F` find in project, `Mod+G` / `Mod+Shift+G` next/previous match, `Mod+D` / `Alt+Click` multi-cursor, `F12` / `Mod+Click` go to definition.
+- Terminal: `Cmd+K` clear, `Cmd+Left/Right` line start/end, `Cmd+Backspace/Delete` kill to line start/end, `Alt+Left/Right/Backspace/Delete` word motion/delete, `Cmd+Up/Down/Home/End/PageUp/PageDown` scrollback.
 
 ## Development, Bundling & Verification
 

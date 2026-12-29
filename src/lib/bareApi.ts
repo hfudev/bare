@@ -58,6 +58,7 @@ export interface TerminalSpan {
 
 export interface TerminalLine {
   spans: TerminalSpan[];
+  wrapped?: boolean;
 }
 
 export interface TerminalSnapshot {
@@ -74,6 +75,9 @@ export interface TerminalSnapshot {
   exit_code: number | null;
   scrollback_len: number;
   scroll_offset: number;
+  application_cursor?: boolean;
+  bracketed_paste?: boolean;
+  alternate_screen?: boolean;
   lines: TerminalLine[];
 }
 
@@ -143,6 +147,10 @@ export function createTerminal(
 
 export function killTerminal(terminalId: string): Promise<void> {
   return invoke<void>("kill_terminal", { terminalId });
+}
+
+export function clearTerminal(terminalId: string): Promise<void> {
+  return invoke<void>("clear_terminal", { terminalId });
 }
 
 export function setActiveTerminal(
@@ -648,6 +656,9 @@ export function createPreviewSnapshot(): TerminalSnapshot {
     exit_code: null,
     scrollback_len: 0,
     scroll_offset: 0,
+    application_cursor: false,
+    bracketed_paste: false,
+    alternate_screen: false,
     lines: [
       makeLine("bare browser preview — run inside Tauri for live PTY sessions", {
         kind: "indexed",

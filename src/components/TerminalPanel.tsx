@@ -1,11 +1,11 @@
-import { useState } from "react";
-
 import {
   basename,
+  isMacPlatform,
   type TerminalInfo,
   type TerminalSnapshot,
 } from "../lib/bareApi";
-import { TerminalCanvas } from "./TerminalCanvas";
+import { dispatchGlobalCommand } from "../lib/keymaps";
+import { TerminalView } from "./TerminalView";
 
 interface TerminalPanelProps {
   projectName: string | null;
@@ -13,11 +13,11 @@ interface TerminalPanelProps {
   activeTerminalId: string | null;
   snapshot: TerminalSnapshot | null;
   scrollOffset: number;
-  focusTrigger?: number;
   isDesktop: boolean;
   onSelectTerminal: (terminalId: string) => void;
   onCreateTerminal: () => void;
   onKillTerminal: (terminalId: string) => void;
+  onClearTerminal?: () => void;
   onInput: (data: string) => void;
   onResize: (cols: number, rows: number) => void;
   onScrollChange: (offset: number) => void;
@@ -29,20 +29,20 @@ export function TerminalPanel({
   activeTerminalId,
   snapshot,
   scrollOffset,
-  focusTrigger = 0,
   isDesktop,
   onSelectTerminal,
   onCreateTerminal,
   onKillTerminal,
+  onClearTerminal,
   onInput,
   onResize,
   onScrollChange,
 }: TerminalPanelProps) {
-  const [focusSeq, setFocusSeq] = useState(0);
   const activeMeta = terminals.find((t) => t.id === activeTerminalId) ?? null;
   const alive = snapshot?.alive ?? activeMeta?.alive ?? false;
   const exitCode = snapshot?.exit_code ?? activeMeta?.exit_code ?? null;
   const cwd = snapshot?.cwd || activeMeta?.cwd || "";
+  const modSymbol = isMacPlatform() ? "⌘" : "Ctrl+";
 
   return (
     <section className="terminal-pane" aria-label="Terminal">
@@ -53,6 +53,8 @@ export function TerminalPanel({
             const label =
               term.title.trim() ||
               (term.cwd ? basename(term.cwd) : `term ${index + 1}`);
+            const shortcut =
+              index < 9 ? ` (${modSymbol}⇧${index + 1})` : "";
             return (
               <div
                 key={term.id}
@@ -69,9 +71,9 @@ export function TerminalPanel({
                   className="terminal-tab-select"
                   onClick={() => {
                     onSelectTerminal(term.id);
-                    setFocusSeq((seq) => seq + 1);
+                    dispatchGlobalCommand("focus-terminal");
                   }}
-                  title={term.cwd || label}
+                  title={`${term.cwd || label}${shortcut}`}
                 >
                   <span
                     className={
@@ -105,7 +107,7 @@ export function TerminalPanel({
             className="mini-button"
             onClick={() => {
               onCreateTerminal();
-              setFocusSeq((seq) => seq + 1);
+              dispatchGlobalCommand("focus-terminal");
             }}
             disabled={!isDesktop || !projectName}
             title="New terminal"
@@ -159,15 +161,15 @@ export function TerminalPanel({
           <strong>+ New</strong> to spawn one.
         </div>
       ) : (
-        <TerminalCanvas
+        <TerminalView
           terminalId={activeTerminalId}
           snapshot={snapshot}
           scrollOffset={scrollOffset}
-          focusSeq={focusSeq + focusTrigger}
           disabled={!isDesktop || !activeTerminalId}
           onInput={onInput}
           onResize={onResize}
           onScrollChange={onScrollChange}
+          onClear={onClearTerminal}
         />
       )}
     </section>
