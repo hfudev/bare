@@ -10,8 +10,8 @@ Strict non-goals: zero AI features, zero telemetry or analytics, and zero execut
 
 The repository is a single Cargo workspace paired with a Vite, React, and TypeScript frontend:
 
-- `crates/bare-protocol`: typed NDJSON IPC messages (`Request`, `Response`, `ServerStatus`), framing helpers with a hard size cap, cross-platform local socket endpoint resolution, and blocking client helpers.
-- `crates/bare-server`: background daemon that owns the IPC socket and (starting in Step 1) `portable-pty` processes plus VT screen grids and scrollback buffers. Closing or reopening the GUI reconnects to `bare-server` and restores running per-project terminals instantaneously, while switching projects inside one window never kills active shells.
+- `crates/bare-protocol`: typed NDJSON IPC messages (`Request`, `Response`, `ServerStatus`, `ProjectInfo`, `TerminalInfo`, and run-length-encoded `TerminalSnapshot` types), framing helpers with a 4 MiB hard cap, cross-platform local socket endpoint resolution, and blocking client helpers.
+- `crates/bare-server`: background daemon that owns the IPC socket and (in Step 1) `portable-pty` processes parsed through `vt100` (chosen over heavier VT crates for pure-Rust simplicity, zero GUI dependencies, and readability) with ~2000-line scrollback and a lightweight OSC 7 `cwd` tracker. Closing or reopening the GUI reconnects to `bare-server` and restores running per-project terminals instantaneously, while switching projects inside one window never kills active shells.
 - `crates/bare-cli`: `bare` CLI binary exposing `ping`, `status`, `server start`, and `server stop` (with auto-start when `bare-server` is reachable alongside the binary or on `PATH`).
 - `src-tauri/`: thin Tauri v2 shell exposing desktop commands backed by `bare-protocol`.
 - `src/`: minimal React + TypeScript UI shell with CSS-variable light/dark theming.
@@ -90,14 +90,11 @@ Every formatting pass is guarded by a document version check so slow runs never 
 
 ## 6. Current Status / Agent Handoff
 
-- **Current step:** Step 0 complete — ready for Step 1.
-- **Last commit:** Commit 4 — `docs: add declarative formatter plugin spec to PRD`.
-- **Completed:** Full Step 0 skeleton plus declarative formatter plugin PRD spec across 4 linear commits on `main`: initial PRD/roadmap (Commit 1), Rust workspace with `bare-protocol`, `bare-server`, and `bare-cli` (Commit 2), Tauri v2 (`src-tauri/`) + Vite/React/TypeScript frontend (`src/`) with light/dark CSS-variable theme, 3-pane layout placeholder, live `bare-server` status bar (`Ping` / `Refresh`), and graceful browser-preview fallback (Commit 3), and PRD update expanding the declarative plugin spec to `Theme`, `LSP`, and `Formatter` (`stdin -> stdout`) with explicit format-on-save precedence (Commit 4).
-- **Verified checks (Step 0, Commit 3; Commit 4 is docs-only):**
-  - `cargo test --workspace` — passed (5 `bare-protocol` unit tests + 2 `bare-server` IPC lifecycle integration tests; 0 failed).
+- **Current step:** Step 1 in progress (Commit 1 of 3 — protocol messages).
+- **Last commit:** `feat(protocol): add project and terminal session IPC messages`.
+- **Completed:** Extended `crates/bare-protocol` with `ProjectInfo`, `TerminalInfo`, typed `TerminalColor`, run-length-encoded `TerminalSpan`/`TerminalLine`/`TerminalSnapshot`, project and terminal session `Request`/`Response` variants (including `SubscribeTerminal` streaming), bumped `MAX_FRAME_BYTES` to 4 MiB, added blocking client helpers, and added round-trip and default-field serialization tests. Added a temporary catch-all arm in `bare-server` so the workspace stays green between Step 1 commits.
+- **Verified checks (Step 1, Commit 1):**
+  - `cargo test --workspace` — passed (6 `bare-protocol` unit tests + 2 `bare-server` IPC lifecycle integration tests; 0 failed).
   - `cargo clippy --workspace --all-targets -- -D warnings` — passed cleanly.
-  - `pnpm exec tsc --noEmit && pnpm build` — passed cleanly (`dist/index.html`, CSS, JS built in 213ms).
-  - `cargo build --workspace` — passed cleanly (built `target/debug/bare`, `target/debug/bare-server`, `target/debug/bare-desktop`).
-  - Isolated CLI smoke test (`BARE_SOCKET=/tmp/bare-smoke-4797.sock`) — `bare server start`, `bare status --json`, `bare status`, `bare ping`, and `bare server stop` succeeded; socket file removed and daemon PID 4818 exited.
 - **Known notes:** `src-tauri/icons/icon.png` is a valid 64x64 8-bit RGBA placeholder icon; `src-tauri/gen/schemas/` is generated at build time and gitignored. Installed toolchain: `rustc 1.100.1`, `cargo 1.100.1`, `node v26.15.1`, `pnpm 12.31.0`.
-- **Exact next step:** Begin Step 1 — add `tokio` async multiplexing inside `crates/bare-server`, build the persistent PTY manager (`portable-pty`) with VT screen grid/scrollback and `cwd` tracking, extend `bare-protocol` with project and terminal session messages/events, and wire up the single-window multi-project switcher and Canvas terminal renderer in `src/`.
+- **Exact next step:** Step 1, Commit 2 — upgrade `crates/bare-server` to async `tokio` + `interprocess::local_socket::tokio` + `portable-pty` + `vt100` (with OSC 7 `cwd` tracking, persisted project registry via `directories`, and ~16ms coalesced `SubscribeTerminal` streaming), extend `bare-cli` with `bare projects` and `bare open <path>`, and add multi-project and reconnect persistence integration tests.

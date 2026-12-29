@@ -10,7 +10,7 @@ use thiserror::Error;
 
 use crate::endpoint::{Endpoint, EndpointError, SOCKET_ENV_VAR};
 use crate::frame::{FrameError, read_frame, write_frame};
-use crate::message::{Request, Response, ServerStatus};
+use crate::message::{ProjectInfo, Request, Response, ServerStatus, TerminalInfo, TerminalSnapshot};
 
 const START_TIMEOUT: Duration = Duration::from_secs(3);
 const START_POLL_INTERVAL: Duration = Duration::from_millis(25);
@@ -69,6 +69,173 @@ pub fn ping(endpoint: &Endpoint) -> Result<(), ClientError> {
 pub fn status(endpoint: &Endpoint) -> Result<ServerStatus, ClientError> {
     match send_request(endpoint, &Request::Status)? {
         Response::Status(status) => Ok(status),
+        _ => Err(ClientError::UnexpectedResponse),
+    }
+}
+
+/// Lists all projects currently registered with `bare-server`.
+pub fn list_projects(endpoint: &Endpoint) -> Result<Vec<ProjectInfo>, ClientError> {
+    match send_request(endpoint, &Request::ListProjects)? {
+        Response::Projects { projects } => Ok(projects),
+        _ => Err(ClientError::UnexpectedResponse),
+    }
+}
+
+/// Registers (or returns the existing) project for `root_path`.
+pub fn open_project(endpoint: &Endpoint, root_path: &str) -> Result<ProjectInfo, ClientError> {
+    match send_request(
+        endpoint,
+        &Request::OpenProject {
+            root_path: root_path.into(),
+        },
+    )? {
+        Response::Project(project) => Ok(project),
+        _ => Err(ClientError::UnexpectedResponse),
+    }
+}
+
+/// Closes a project, optionally terminating all of its active terminals.
+pub fn close_project(
+    endpoint: &Endpoint,
+    project_id: &str,
+    kill_terminals: bool,
+) -> Result<(), ClientError> {
+    match send_request(
+        endpoint,
+        &Request::CloseProject {
+            project_id: project_id.into(),
+            kill_terminals,
+        },
+    )? {
+        Response::Ok => Ok(()),
+        _ => Err(ClientError::UnexpectedResponse),
+    }
+}
+
+/// Spawns a persistent terminal session inside `project_id`.
+pub fn create_terminal(
+    endpoint: &Endpoint,
+    project_id: &str,
+    cols: u16,
+    rows: u16,
+    cwd: Option<String>,
+) -> Result<TerminalInfo, ClientError> {
+    match send_request(
+        endpoint,
+        &Request::CreateTerminal {
+            project_id: project_id.into(),
+            cols,
+            rows,
+            cwd,
+        },
+    )? {
+        Response::Terminal(terminal) => Ok(terminal),
+        _ => Err(ClientError::UnexpectedResponse),
+    }
+}
+
+/// Lists terminal sessions belonging to `project_id`.
+pub fn list_terminals(
+    endpoint: &Endpoint,
+    project_id: &str,
+) -> Result<Vec<TerminalInfo>, ClientError> {
+    match send_request(
+        endpoint,
+        &Request::ListTerminals {
+            project_id: project_id.into(),
+        },
+    )? {
+        Response::Terminals { terminals } => Ok(terminals),
+        _ => Err(ClientError::UnexpectedResponse),
+    }
+}
+
+/// Terminates and removes a terminal session.
+pub fn kill_terminal(endpoint: &Endpoint, terminal_id: &str) -> Result<(), ClientError> {
+    match send_request(
+        endpoint,
+        &Request::KillTerminal {
+            terminal_id: terminal_id.into(),
+        },
+    )? {
+        Response::Ok => Ok(()),
+        _ => Err(ClientError::UnexpectedResponse),
+    }
+}
+
+/// Marks `terminal_id` as the active terminal for `project_id`.
+pub fn set_active_terminal(
+    endpoint: &Endpoint,
+    project_id: &str,
+    terminal_id: &str,
+) -> Result<(), ClientError> {
+    match send_request(
+        endpoint,
+        &Request::SetActiveTerminal {
+            project_id: project_id.into(),
+            terminal_id: terminal_id.into(),
+        },
+    )? {
+        Response::Ok => Ok(()),
+        _ => Err(ClientError::UnexpectedResponse),
+    }
+}
+
+/// Writes UTF-8 input bytes (keystrokes or paste data) into a terminal's PTY.
+pub fn send_terminal_input(
+    endpoint: &Endpoint,
+    terminal_id: &str,
+    data: &str,
+) -> Result<(), ClientError> {
+    match send_request(
+        endpoint,
+        &Request::TerminalInput {
+            terminal_id: terminal_id.into(),
+            data: data.into(),
+        },
+    )? {
+        Response::Ok => Ok(()),
+        _ => Err(ClientError::UnexpectedResponse),
+    }
+}
+
+/// Resizes a terminal's PTY and VT screen buffer.
+pub fn resize_terminal(
+    endpoint: &Endpoint,
+    terminal_id: &str,
+    cols: u16,
+    rows: u16,
+) -> Result<(), ClientError> {
+    match send_request(
+        endpoint,
+        &Request::TerminalResize {
+            terminal_id: terminal_id.into(),
+            cols,
+            rows,
+        },
+    )? {
+        Response::Ok => Ok(()),
+        _ => Err(ClientError::UnexpectedResponse),
+    }
+}
+
+/// Fetches a terminal snapshot, returning `Ok(None)` when unchanged since `since_seq`.
+pub fn get_terminal_snapshot(
+    endpoint: &Endpoint,
+    terminal_id: &str,
+    scroll_offset: usize,
+    since_seq: Option<u64>,
+) -> Result<Option<TerminalSnapshot>, ClientError> {
+    match send_request(
+        endpoint,
+        &Request::TerminalSnapshot {
+            terminal_id: terminal_id.into(),
+            scroll_offset,
+            since_seq,
+        },
+    )? {
+        Response::TerminalSnapshot(snapshot) => Ok(Some(snapshot)),
+        Response::SnapshotUnchanged { .. } => Ok(None),
         _ => Err(ClientError::UnexpectedResponse),
     }
 }

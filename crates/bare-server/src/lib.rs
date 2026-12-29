@@ -154,5 +154,14 @@ fn handle_connection(
             let _ = write_frame(&mut stream, &Response::ShuttingDown);
             true
         }
+        _ => {
+            let _ = write_frame(
+                &mut stream,
+                &Response::Error {
+                    message: "not yet implemented".into(),
+                },
+            );
+            false
+        }
     }
 }

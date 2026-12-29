@@ -5,7 +5,10 @@ use serde::de::DeserializeOwned;
 use thiserror::Error;
 
 /// Hard upper bound on a single NDJSON message to prevent unbounded allocation.
-pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
+///
+/// Sized at 4 MiB so large, richly styled terminal snapshots fit comfortably without allowing
+/// unbounded reads.
+pub const MAX_FRAME_BYTES: usize = 4 * 1024 * 1024;
 
 #[derive(Debug, Error)]
 pub enum FrameError {
@@ -60,11 +63,123 @@ mod tests {
     use std::io::Cursor;
 
     use super::*;
-    use crate::message::{Request, Response, ServerStatus};
+    use crate::message::{
+        ProjectInfo, Request, Response, ServerStatus, TerminalColor, TerminalInfo, TerminalLine,
+        TerminalSnapshot, TerminalSpan,
+    };
 
     #[test]
     fn round_trips_all_messages_and_detects_eof() {
-        let requests = [Request::Ping, Request::Status, Request::Shutdown];
+        let project = ProjectInfo {
+            id: "p1".into(),
+            name: "bare".into(),
+            root_path: "/Users/dev/bare".into(),
+            active_terminal_id: Some("t1".into()),
+            terminal_count: 1,
+        };
+        let terminal = TerminalInfo {
+            id: "t1".into(),
+            project_id: "p1".into(),
+            title: "zsh".into(),
+            cwd: "/Users/dev/bare".into(),
+            cols: 80,
+            rows: 24,
+            alive: true,
+            exit_code: None,
+        };
+        let snapshot = TerminalSnapshot {
+            terminal_id: "t1".into(),
+            cols: 80,
+            rows: 24,
+            seq: 7,
+            cursor_row: 1,
+            cursor_col: 4,
+            cursor_visible: true,
+            title: "zsh".into(),
+            cwd: "/Users/dev/bare".into(),
+            alive: false,
+            exit_code: Some(0),
+            scrollback_len: 120,
+            scroll_offset: 3,
+            lines: vec![TerminalLine {
+                spans: vec![
+                    TerminalSpan {
+                        start_col: 0,
+                        col_width: 2,
+                        text: "$ ".into(),
+                        fg: TerminalColor::Default,
+                        bg: TerminalColor::Default,
+                        bold: true,
+                        italic: false,
+                        underline: false,
+                        inverse: false,
+                    },
+                    TerminalSpan {
+                        start_col: 2,
+                        col_width: 2,
+                        text: "ls".into(),
+                        fg: TerminalColor::Indexed { index: 10 },
+                        bg: TerminalColor::Rgb {
+                            r: 20,
+                            g: 30,
+                            b: 40,
+                        },
+                        bold: false,
+                        italic: true,
+                        underline: true,
+                        inverse: true,
+                    },
+                ],
+            }],
+        };
+
+        let requests = [
+            Request::Ping,
+            Request::Status,
+            Request::Shutdown,
+            Request::ListProjects,
+            Request::OpenProject {
+                root_path: "/Users/dev/bare".into(),
+            },
+            Request::CloseProject {
+                project_id: "p1".into(),
+                kill_terminals: true,
+            },
+            Request::CreateTerminal {
+                project_id: "p1".into(),
+                cols: 100,
+                rows: 30,
+                cwd: Some("/Users/dev/bare/crates".into()),
+            },
+            Request::ListTerminals {
+                project_id: "p1".into(),
+            },
+            Request::KillTerminal {
+                terminal_id: "t1".into(),
+            },
+            Request::SetActiveTerminal {
+                project_id: "p1".into(),
+                terminal_id: "t1".into(),
+            },
+            Request::TerminalInput {
+                terminal_id: "t1".into(),
+                data: "echo hi\n".into(),
+            },
+            Request::TerminalResize {
+                terminal_id: "t1".into(),
+                cols: 120,
+                rows: 40,
+            },
+            Request::TerminalSnapshot {
+                terminal_id: "t1".into(),
+                scroll_offset: 5,
+                since_seq: Some(6),
+            },
+            Request::SubscribeTerminal {
+                terminal_id: "t1".into(),
+                scroll_offset: 0,
+            },
+        ];
         let mut req_buf = Vec::new();
         for req in &requests {
             write_frame(&mut req_buf, req).expect("write request");
@@ -90,6 +205,20 @@ mod tests {
                 terminal_count: 3,
             }),
             Response::ShuttingDown,
+            Response::Projects {
+                projects: vec![project.clone()],
+            },
+            Response::Project(project),
+            Response::Terminals {
+                terminals: vec![terminal.clone()],
+            },
+            Response::Terminal(terminal),
+            Response::TerminalSnapshot(snapshot),
+            Response::SnapshotUnchanged {
+                terminal_id: "t1".into(),
+                seq: 7,
+            },
+            Response::Ok,
             Response::Error {
                 message: "boom".into(),
             },
@@ -106,6 +235,45 @@ mod tests {
         assert_eq!(
             read_frame::<_, Response>(&mut cursor).expect("read eof"),
             None
+        );
+    }
+
+    #[test]
+    fn defaults_optional_snapshot_and_create_fields() {
+        let create: Request =
+            serde_json::from_str(r#"{"type":"create_terminal","project_id":"p1","cols":80,"rows":24}"#)
+                .expect("decode create_terminal without cwd");
+        assert_eq!(
+            create,
+            Request::CreateTerminal {
+                project_id: "p1".into(),
+                cols: 80,
+                rows: 24,
+                cwd: None,
+            }
+        );
+
+        let snap: Request =
+            serde_json::from_str(r#"{"type":"terminal_snapshot","terminal_id":"t1"}"#)
+                .expect("decode terminal_snapshot with defaults");
+        assert_eq!(
+            snap,
+            Request::TerminalSnapshot {
+                terminal_id: "t1".into(),
+                scroll_offset: 0,
+                since_seq: None,
+            }
+        );
+
+        let sub: Request =
+            serde_json::from_str(r#"{"type":"subscribe_terminal","terminal_id":"t1"}"#)
+                .expect("decode subscribe_terminal with defaults");
+        assert_eq!(
+            sub,
+            Request::SubscribeTerminal {
+                terminal_id: "t1".into(),
+                scroll_offset: 0,
+            }
         );
     }
 
