@@ -131,18 +131,33 @@ function encodeKeyEvent(
   isMac: boolean,
 ): string | null {
   const modHeld = isMac ? event.metaKey : event.ctrlKey;
-  // Let global app shortcuts (project switcher, open dialog, paste) reach their handlers.
+  // Let global app shortcuts (project switcher, open dialog, quick open, save, focus, paste)
+  // reach their handlers.
   if (modHeld) {
+    const lower = event.key.toLowerCase();
     if (event.key >= "1" && event.key <= "9") {
       return null;
     }
-    if (event.shiftKey && event.key.toLowerCase() === "o") {
+    if (
+      event.shiftKey &&
+      (lower === "o" || lower === "f" || lower === "t" || event.key === "{" || event.key === "}" || event.key === "[" || event.key === "]")
+    ) {
       return null;
     }
-    if (isMac && event.key.toLowerCase() === "v") {
+    if (
+      lower === "p" ||
+      lower === "s" ||
+      lower === "w" ||
+      lower === "e" ||
+      event.key === "," ||
+      event.key === "`"
+    ) {
       return null;
     }
-    if (!isMac && event.shiftKey && event.key.toLowerCase() === "v") {
+    if (isMac && lower === "v") {
+      return null;
+    }
+    if (!isMac && event.shiftKey && lower === "v") {
       return null;
     }
   }

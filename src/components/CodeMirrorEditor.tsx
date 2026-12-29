@@ -73,6 +73,7 @@ interface CodeMirrorEditorProps {
   activeTheme: ThemePlugin | null;
   grammarPlugin: GrammarPlugin | null;
   diagnostics: LspDiagnostic[];
+  focusTrigger?: number;
   jumpTarget: JumpTarget | null;
   onChange: (tabId: string, nextContent: string) => void;
   onSave: (tabId: string) => void;
@@ -238,6 +239,7 @@ export function CodeMirrorEditor({
   activeTheme,
   grammarPlugin,
   diagnostics,
+  focusTrigger = 0,
   jumpTarget,
   onChange,
   onSave,
@@ -599,6 +601,13 @@ export function CodeMirrorEditor({
       annotations: programmaticAnnotation.of(true),
     });
   }, [diagnostics, tabId, content]);
+
+  // Focus editor view when triggered via `Mod+E` or the macOS View menu.
+  useEffect(() => {
+    if (focusTrigger > 0) {
+      viewRef.current?.focus();
+    }
+  }, [focusTrigger]);
 
   // Jump to requested line/column (from project search or LSP go-to-definition).
   useEffect(() => {

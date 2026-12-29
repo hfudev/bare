@@ -33,6 +33,7 @@ interface EditorPanelProps {
   activeTheme: ThemePlugin | null;
   grammarPlugin: GrammarPlugin | null;
   diagnostics: LspDiagnostic[];
+  focusTrigger?: number;
   jumpTarget: JumpTarget | null;
   notice: string | null;
   isDesktop: boolean;
@@ -59,6 +60,7 @@ export function EditorPanel({
   activeTheme,
   grammarPlugin,
   diagnostics,
+  focusTrigger = 0,
   jumpTarget,
   notice,
   isDesktop,
@@ -251,6 +253,7 @@ export function EditorPanel({
           activeTheme={activeTheme}
           grammarPlugin={grammarPlugin}
           diagnostics={diagnostics}
+          focusTrigger={focusTrigger}
           jumpTarget={jumpTarget}
           onChange={onChangeContent}
           onSave={onSaveTab}

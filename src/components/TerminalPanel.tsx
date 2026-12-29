@@ -13,6 +13,7 @@ interface TerminalPanelProps {
   activeTerminalId: string | null;
   snapshot: TerminalSnapshot | null;
   scrollOffset: number;
+  focusTrigger?: number;
   isDesktop: boolean;
   onSelectTerminal: (terminalId: string) => void;
   onCreateTerminal: () => void;
@@ -28,6 +29,7 @@ export function TerminalPanel({
   activeTerminalId,
   snapshot,
   scrollOffset,
+  focusTrigger = 0,
   isDesktop,
   onSelectTerminal,
   onCreateTerminal,
@@ -161,7 +163,7 @@ export function TerminalPanel({
           terminalId={activeTerminalId}
           snapshot={snapshot}
           scrollOffset={scrollOffset}
-          focusSeq={focusSeq}
+          focusSeq={focusSeq + focusTrigger}
           disabled={!isDesktop || !activeTerminalId}
           onInput={onInput}
           onResize={onResize}

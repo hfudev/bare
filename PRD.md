@@ -84,21 +84,22 @@ Every formatting pass is guarded by a document version check so slow runs never 
 - [x] Implement unified Rust LSP client supporting completion, hover, go-to-definition, diagnostics, and `textDocument/formatting` fallback.
 
 ### Step 4 — CLI Handoff, Keymap Polish & Bundling
-- [ ] Support `bare .` and `bare file:line:col` single-instance handoff to the running GUI window.
-- [ ] Polish `Mod` keymap defaults and macOS-native ergonomics inside the thin `#[cfg(target_os = "macos")]` layer.
-- [ ] Produce a clean macOS `.app` bundle via Tauri bundling.
+- [x] Support `bare .` and `bare file:line:col` single-instance handoff to the running GUI window.
+- [x] Polish `Mod` keymap defaults and macOS-native ergonomics inside the thin `#[cfg(target_os = "macos")]` layer.
+- [x] Produce a clean macOS `.app` bundle via Tauri bundling.
 
 ## 6. Current Status / Agent Handoff
 
-- **Current step:** Step 3 complete — ready for Step 4.
-- **Last commit:** `feat(desktop): wire declarative themes, grammars, and LSP UI into CodeMirror 6` (following `feat(plugins,lsp): add declarative plugin loader, unified Rust LSP client, and 3-tier formatter`).
+- **Current step:** Steps 0–4 complete (v0.1 roadmap finished).
+- **Last commit:** `feat(macos,desktop): polish Mod keymaps, native macOS layer, and .app bundling` (following `feat(cli,server): add bare . and file:line:col single-instance handoff`).
 - **Completed:**
-  - Step 3 backend (`src-tauri/src/plugins.rs`, `src-tauri/src/lsp.rs`, `src-tauri/src/formatter.rs`, `src-tauri/src/lib.rs`): declarative-only plugin loader for `Theme` JSON (VS Code `colors`/`tokenColors` compatible), `[lsp]` language manifests (with `initialization_options`, `root_markers`, venv/env binary resolution, and optional `.tmLanguage.json` grammar), and `[formatter]` manifests (standalone or combined with `fix_args` and `timeout_ms`); unified Rust JSON-RPC 2.0 stdio LSP client (`initialize`, `didOpen`/`didChange`/`didSave`/`didClose`, `hover`, `completion`, `definition`, `publishDiagnostics` -> `bare://lsp-diagnostics`, `formatting`, `shutdown` on exit); strict 3-tier format-on-save precedence (user config override > `Formatter` plugin > LSP fallback) with document version guard.
-  - Step 3 frontend (`src/lib/themes.ts`, `src/lib/grammars.ts`, `src/components/CodeMirrorEditor.tsx`, `src/components/EditorPanel.tsx`, `src/components/StatusBar.tsx`, `src/App.tsx`): live CSS/HighlightStyle theme switcher persisted to `settings.json`, `Reload Plugins` button, TextMate `StreamLanguage` fallback highlighter, CodeMirror `@codemirror/lint` diagnostics & gutter, LSP hover tooltips, autocompletion, `F12` / `Mod+Click` go-to-definition (`Alt+Click` / `Mod+D` kept for multi-cursor), and status bar plugin counts.
-- **Verified checks (Step 3):**
-  - `cargo test --workspace` — passed (6 `bare-protocol`, 3 `bare-server` unit, 2 `ipc_lifecycle`, 3 `terminals`, 11 `bare-desktop` unit including plugin loader, mock stdio LSP lifecycle, and 3-tier formatter precedence; 0 failed).
+  - Step 4 backend/CLI: `OpenTarget`, `Request::HandoffOpen`, `Request::SubscribeGuiEvents`, `Response::HandoffAccepted`, and `Response::OpenTarget` in `bare-protocol`; live broadcast + bounded pre-launch queueing in `bare-server`; `bare .` and `bare file[:line[:col]]` parsing (preserving literal filenames with colons and walking up to `.git`), project auto-open, and GUI launch fallback in `bare-cli`.
+  - Step 4 desktop/macOS: thin `#[cfg(target_os = "macos")]` layer in `src-tauri/src/macos.rs` (native menu bar with Edit responders, Dock reopen handler, window focus activation); persistent `bare-server` GUI handoff listener in `src-tauri/src/lib.rs`; cross-platform `Mod` shortcuts (`Mod+,`, ``Mod+` ``, `Mod+E`, `Mod+Shift+T`, `Mod+Shift+[/]`) with double-fire guard.
+  - Step 4 bundling: minimalist `>_` macOS `.icns` + PNG icon set, updated `src-tauri/tauri.conf.json`, `scripts/bundle-macos.sh` (`pnpm run bundle:macos`) embedding `bare-server` and `bare` inside `Bare.app/Contents/MacOS/`, and updated `README.md`.
+- **Verified checks (Step 4):**
+  - `cargo test --workspace` — passed (6 `bare-protocol`, 3 `bare-server` unit, 2 `ipc_lifecycle`, 4 `terminals` including live/queued handoff, 2 `bare-cli` unit, 11 `bare-desktop` unit; 28 passed, 0 failed).
   - `cargo clippy --workspace --all-targets -- -D warnings` — passed cleanly.
-  - `pnpm build` (`tsc --noEmit && vite build`) — passed cleanly (`dist/index.html` 0.44 kB, CSS 19.56 kB, JS 1,022.93 kB, built in 121ms).
-  - `cargo build --workspace` — passed cleanly (built `bare`, `bare-server`, `bare-desktop`).
-- **Known notes:** `src-tauri/icons/icon.png` is a valid 64x64 8-bit RGBA placeholder icon; `src-tauri/gen/schemas/` is generated at build time and gitignored. Isolated `BARE_SOCKET` daemons store project metadata in `<socket_path>.projects.json` so tests and smoke checks do not touch the user's real registry.
-- **Exact next step:** Begin Step 4 — support `bare .` and `bare file:line:col` single-instance handoff to the running GUI window, polish `Mod` keymap defaults and macOS-native ergonomics inside the thin `#[cfg(target_os = "macos")]` layer, and produce a clean macOS `.app` bundle via Tauri bundling.
+  - `pnpm build` (`tsc --noEmit && vite build`) — passed cleanly (`dist/index.html` 0.44 kB, CSS 19.56 kB, JS 1,024.77 kB, built in 113ms).
+  - `cargo build --workspace` — passed cleanly.
+  - `pnpm run bundle:macos` — built self-contained `target/release/bundle/macos/Bare.app` (19 MiB) with `bare-desktop`, `bare-server`, `bare`, `icon.icns`, and validated `Info.plist` (`plutil -lint: OK`).
+- **Known notes:** `src-tauri/gen/schemas/` and `target/release/bundle/macos/Bare.app` are generated at build time and gitignored. Isolated `BARE_SOCKET` daemons store project metadata in `<socket_path>.projects.json`.

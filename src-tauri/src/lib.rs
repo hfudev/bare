@@ -1,10 +1,12 @@
 mod formatter;
 mod lsp;
+#[cfg(target_os = "macos")]
+mod macos;
 mod plugins;
 mod workspace;
 
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use bare_protocol::frame::{read_frame_async, write_frame_async};
 use bare_protocol::{
@@ -21,6 +23,7 @@ use tokio::sync::oneshot;
 
 const TERMINAL_SNAPSHOT_EVENT: &str = "bare://terminal-snapshot";
 const LSP_DIAGNOSTICS_EVENT: &str = "bare://lsp-diagnostics";
+const OPEN_TARGET_EVENT: &str = "bare://open-target";
 
 struct PluginState(Mutex<plugins::PluginRegistry>);
 
@@ -287,6 +290,62 @@ async fn connect_tokio(endpoint: &Endpoint) -> Result<TokioStream, String> {
     TokioStream::connect(name)
         .await
         .map_err(|err| err.to_string())
+}
+
+fn activate_window(app: &AppHandle) {
+    #[cfg(target_os = "macos")]
+    {
+        macos::activate_main_window(app);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        use tauri::Manager;
+        if let Some(window) = app.get_webview_window("main") {
+            let _ = window.unminimize();
+            let _ = window.show();
+            let _ = window.set_focus();
+        }
+    }
+}
+
+/// Keeps a background subscription to `bare-server` so `bare .` and `bare file:line:col` route
+/// directly into this window (reconnecting cleanly if the daemon restarts).
+async fn run_gui_handoff_listener(app: AppHandle) {
+    loop {
+        let Ok(endpoint) = Endpoint::resolve() else {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            continue;
+        };
+        let stream = match connect_tokio(&endpoint).await {
+            Ok(stream) => stream,
+            Err(_) => {
+                let ep = endpoint.clone();
+                let _ = tauri::async_runtime::spawn_blocking(move || client::ensure_server(&ep))
+                    .await;
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                continue;
+            }
+        };
+
+        let mut reader = BufReader::new(&stream);
+        let mut writer = &stream;
+        if write_frame_async(&mut writer, &Request::SubscribeGuiEvents)
+            .await
+            .is_err()
+        {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            continue;
+        }
+
+        while let Ok(Some(frame)) = read_frame_async::<_, Response>(&mut reader).await {
+            if let Response::OpenTarget(target) = frame {
+                activate_window(&app);
+                let _ = app.emit(OPEN_TARGET_EVENT, target);
+            }
+        }
+
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
 }
 
 #[tauri::command]
@@ -592,11 +651,24 @@ pub fn run() {
         .manage(PluginState(Mutex::new(plugins::load_plugins())))
         .setup(|app| {
             use tauri::Manager;
+            #[cfg(target_os = "macos")]
+            {
+                let menu = macos::build_menu(app.handle())?;
+                app.set_menu(menu)?;
+                app.on_menu_event(|handle, event| {
+                    macos::handle_menu_event(handle, event.id().as_ref());
+                });
+            }
             let handle = app.handle().clone();
             let sink: lsp::DiagnosticsSink = Arc::new(move |event| {
                 let _ = handle.emit(LSP_DIAGNOSTICS_EVENT, event);
             });
             app.manage(Arc::new(lsp::LspManager::new(Some(sink))));
+
+            let handoff_handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                run_gui_handoff_listener(handoff_handle).await;
+            });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -639,6 +711,15 @@ pub fn run() {
         .expect("failed to build bare desktop shell");
 
     app.run(|handle, event| {
+        #[cfg(target_os = "macos")]
+        if let tauri::RunEvent::Reopen {
+            has_visible_windows,
+            ..
+        } = event
+        {
+            macos::handle_reopen(handle, has_visible_windows);
+            return;
+        }
         if matches!(event, tauri::RunEvent::Exit) {
             use tauri::Manager;
             if let Some(lsp_manager) = handle.try_state::<Arc<lsp::LspManager>>() {

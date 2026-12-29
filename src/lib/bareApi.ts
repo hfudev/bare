@@ -3,6 +3,8 @@ import { listen } from "@tauri-apps/api/event";
 
 export const TERMINAL_SNAPSHOT_EVENT = "bare://terminal-snapshot";
 export const LSP_DIAGNOSTICS_EVENT = "bare://lsp-diagnostics";
+export const OPEN_TARGET_EVENT = "bare://open-target";
+export const MENU_ACTION_EVENT = "bare://menu-action";
 
 export interface ServerStatus {
   version: string;
@@ -522,6 +524,29 @@ export function lspGotoDefinition(
     line,
     col,
     projectRoot,
+  });
+}
+
+export interface OpenTarget {
+  project_root: string;
+  file_path: string | null;
+  line: number | null;
+  col: number | null;
+}
+
+export function listenOpenTargets(
+  handler: (target: OpenTarget) => void,
+): Promise<() => void> {
+  return listen<OpenTarget>(OPEN_TARGET_EVENT, (event) => {
+    handler(event.payload);
+  });
+}
+
+export function listenMenuActions(
+  handler: (action: string) => void,
+): Promise<() => void> {
+  return listen<string>(MENU_ACTION_EVENT, (event) => {
+    handler(event.payload);
   });
 }
 

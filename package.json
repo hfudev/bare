@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
+    "bundle:macos": "bash scripts/bundle-macos.sh",
     "preview": "vite preview",
     "tauri": "tauri"
   },
