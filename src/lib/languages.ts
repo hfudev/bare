@@ -1,4 +1,6 @@
+import { cpp } from "@codemirror/lang-cpp";
 import { css } from "@codemirror/lang-css";
+import { go } from "@codemirror/lang-go";
 import { html } from "@codemirror/lang-html";
 import { javascript } from "@codemirror/lang-javascript";
 import { json } from "@codemirror/lang-json";
@@ -6,10 +8,18 @@ import { markdown } from "@codemirror/lang-markdown";
 import { python } from "@codemirror/lang-python";
 import { rust } from "@codemirror/lang-rust";
 import { yaml } from "@codemirror/lang-yaml";
+import { StreamLanguage } from "@codemirror/language";
+import { dockerFile } from "@codemirror/legacy-modes/mode/dockerfile";
+import { shell } from "@codemirror/legacy-modes/mode/shell";
+import { toml } from "@codemirror/legacy-modes/mode/toml";
 import type { Extension } from "@codemirror/state";
 
+function basenameOf(path: string): string {
+  return path.split(/[\\/]/).pop() ?? "";
+}
+
 function extensionOf(path: string): string {
-  const base = path.split(/[\\/]/).pop() ?? "";
+  const base = basenameOf(path);
   const dot = base.lastIndexOf(".");
   if (dot <= 0) {
     return "";
@@ -18,10 +28,27 @@ function extensionOf(path: string): string {
 }
 
 export function detectLanguageId(path: string): string {
+  const base = basenameOf(path).toLowerCase();
+  if (base === "dockerfile" || base.startsWith("dockerfile.")) {
+    return "dockerfile";
+  }
+
   const ext = extensionOf(path);
   switch (ext) {
+    case "go":
+      return "go";
     case "rs":
       return "rust";
+    case "c":
+    case "h":
+      return "c";
+    case "cpp":
+    case "cc":
+    case "cxx":
+    case "hpp":
+    case "hh":
+    case "hxx":
+      return "cpp";
     case "ts":
     case "tsx":
     case "mts":
@@ -68,8 +95,13 @@ export function languageExtensionFor(
 ): Extension {
   const ext = extensionOf(path);
   switch (languageId) {
+    case "go":
+      return go();
     case "rust":
       return rust();
+    case "c":
+    case "cpp":
+      return cpp();
     case "typescript":
       return javascript({ typescript: true, jsx: ext === "tsx" });
     case "javascript":
@@ -86,6 +118,12 @@ export function languageExtensionFor(
       return markdown();
     case "yaml":
       return yaml();
+    case "toml":
+      return StreamLanguage.define(toml);
+    case "shell":
+      return StreamLanguage.define(shell);
+    case "dockerfile":
+      return StreamLanguage.define(dockerFile);
     default:
       return [];
   }
