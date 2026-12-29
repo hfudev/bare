@@ -2,10 +2,12 @@ use std::process::ExitCode;
 
 use bare_protocol::Endpoint;
 
-fn main() -> ExitCode {
-    let result = Endpoint::resolve()
-        .map_err(bare_server::ServerError::from)
-        .and_then(bare_server::run_server);
+#[tokio::main]
+async fn main() -> ExitCode {
+    let result = match Endpoint::resolve() {
+        Ok(endpoint) => bare_server::run_server(endpoint).await,
+        Err(err) => Err(err.into()),
+    };
 
     if let Err(err) = result {
         eprintln!("error: {err}");

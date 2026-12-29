@@ -58,6 +58,57 @@ pub fn read_frame<R: BufRead, T: DeserializeOwned>(
     Ok(Some(message))
 }
 
+/// Async variant of [`write_frame`] used by `bare-server` and Tauri streaming tasks.
+#[cfg(feature = "tokio")]
+pub async fn write_frame_async<W, T>(writer: &mut W, message: &T) -> Result<(), FrameError>
+where
+    W: tokio::io::AsyncWrite + Unpin,
+    T: Serialize,
+{
+    use tokio::io::AsyncWriteExt;
+
+    let mut payload = serde_json::to_vec(message)?;
+    payload.push(b'\n');
+    writer.write_all(&payload).await?;
+    writer.flush().await?;
+    Ok(())
+}
+
+/// Async variant of [`read_frame`] enforcing the same [`MAX_FRAME_BYTES`] cap.
+#[cfg(feature = "tokio")]
+pub async fn read_frame_async<R, T>(reader: &mut R) -> Result<Option<T>, FrameError>
+where
+    R: tokio::io::AsyncBufRead + Unpin,
+    T: DeserializeOwned,
+{
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt};
+
+    let mut buf = Vec::new();
+    let bytes_read = reader
+        .take((MAX_FRAME_BYTES + 1) as u64)
+        .read_until(b'\n', &mut buf)
+        .await?;
+
+    if bytes_read == 0 {
+        return Ok(None);
+    }
+
+    if buf.last() == Some(&b'\n') {
+        buf.pop();
+    }
+    if buf.len() > MAX_FRAME_BYTES {
+        return Err(FrameError::TooLarge {
+            limit: MAX_FRAME_BYTES,
+        });
+    }
+    if buf.last() == Some(&b'\r') {
+        buf.pop();
+    }
+
+    let message = serde_json::from_slice(&buf)?;
+    Ok(Some(message))
+}
+
 #[cfg(test)]
 mod tests {
     use std::io::Cursor;

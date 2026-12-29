@@ -1,0 +1,234 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use bare_protocol::frame::{read_frame, write_frame};
+use bare_protocol::{Endpoint, Request, Response, SOCKET_ENV_VAR, TerminalSnapshot, client};
+use interprocess::local_socket::prelude::*;
+
+static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+
+struct TestEnv {
+    socket_path: PathBuf,
+    proj_a: PathBuf,
+    proj_b: PathBuf,
+    endpoint: Endpoint,
+    child: Option<Child>,
+}
+
+impl TestEnv {
+    fn start() -> Self {
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let pid = std::process::id();
+        let socket_path = PathBuf::from(format!("/tmp/bare-pty-{pid}-{id}.sock"));
+        let proj_a = PathBuf::from(format!("/tmp/bare-proj-a-{pid}-{id}"));
+        let proj_b = PathBuf::from(format!("/tmp/bare-proj-b-{pid}-{id}"));
+
+        let _ = fs::remove_file(&socket_path);
+        let _ = fs::remove_file(format!("{}.projects.json", socket_path.display()));
+        let _ = fs::remove_dir_all(&proj_a);
+        let _ = fs::remove_dir_all(&proj_b);
+        fs::create_dir_all(&proj_a).expect("create project A dir");
+        fs::create_dir_all(&proj_b).expect("create project B dir");
+
+        let endpoint = Endpoint::from_path(&socket_path).expect("short temp socket endpoint");
+        let mut child = Command::new(env!("CARGO_BIN_EXE_bare-server"))
+            .env(SOCKET_ENV_VAR, &socket_path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn bare-server");
+
+        wait_for_ping(&endpoint, &mut child);
+
+        Self {
+            socket_path,
+            proj_a,
+            proj_b,
+            endpoint,
+            child: Some(child),
+        }
+    }
+
+    fn shutdown(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            let _ = client::shutdown_and_wait(&self.endpoint);
+            let exit = child.wait().expect("wait for bare-server exit");
+            assert!(exit.success(), "bare-server exited with {exit}");
+            assert!(
+                !self.socket_path.exists(),
+                "socket file should be removed on shutdown"
+            );
+        }
+    }
+}
+
+impl Drop for TestEnv {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            let _ = client::shutdown_and_wait(&self.endpoint);
+            let _ = child.wait();
+        }
+        let _ = fs::remove_file(&self.socket_path);
+        let _ = fs::remove_file(format!("{}.projects.json", self.socket_path.display()));
+        let _ = fs::remove_dir_all(&self.proj_a);
+        let _ = fs::remove_dir_all(&self.proj_b);
+    }
+}
+
+fn wait_for_ping(endpoint: &Endpoint, child: &mut Child) {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        if client::ping(endpoint).is_ok() {
+            return;
+        }
+        if let Some(status) = child.try_wait().expect("poll child") {
+            panic!("bare-server exited early with {status}");
+        }
+        assert!(Instant::now() < deadline, "timed out waiting for ping");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn snapshot_text(snapshot: &TerminalSnapshot) -> String {
+    let mut out = String::new();
+    for line in &snapshot.lines {
+        for span in &line.spans {
+            out.push_str(&span.text);
+        }
+        out.push('\n');
+    }
+    out
+}
+
+fn wait_for_output(endpoint: &Endpoint, terminal_id: &str, needle: &str) -> TerminalSnapshot {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let snap = client::get_terminal_snapshot(endpoint, terminal_id, 0, None)
+            .expect("snapshot call")
+            .expect("full snapshot");
+        if snapshot_text(&snap).contains(needle) {
+            return snap;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for {needle:?} in terminal {terminal_id}; last screen:\n{}",
+            snapshot_text(&snap)
+        );
+        thread::sleep(Duration::from_millis(40));
+    }
+}
+
+fn open_and_spawn(endpoint: &Endpoint, dir: &Path) -> (String, String) {
+    let project = client::open_project(endpoint, &dir.display().to_string()).expect("open project");
+    let terminal =
+        client::create_terminal(endpoint, &project.id, 80, 24, None).expect("create terminal");
+    (project.id, terminal.id)
+}
+
+#[test]
+fn isolates_multi_project_terminals_and_persists_across_reconnect() {
+    let mut env = TestEnv::start();
+    let (proj_a, term_a) = open_and_spawn(&env.endpoint, &env.proj_a);
+    let (proj_b, term_b) = open_and_spawn(&env.endpoint, &env.proj_b);
+    assert_ne!(proj_a, proj_b);
+    assert_ne!(term_a, term_b);
+
+    // Send distinct markers into each project's shell and verify isolation.
+    client::send_terminal_input(&env.endpoint, &term_a, "echo BARE_TEST_A\n")
+        .expect("input to A");
+    client::send_terminal_input(&env.endpoint, &term_b, "echo BARE_TEST_B\n")
+        .expect("input to B");
+
+    let snap_a = wait_for_output(&env.endpoint, &term_a, "BARE_TEST_A");
+    let snap_b = wait_for_output(&env.endpoint, &term_b, "BARE_TEST_B");
+    assert!(!snapshot_text(&snap_a).contains("BARE_TEST_B"));
+    assert!(!snapshot_text(&snap_b).contains("BARE_TEST_A"));
+
+    // Simulate a second client connecting after the first client has disconnected completely.
+    let reconnect = Endpoint::from_path(&env.socket_path).expect("reconnect endpoint");
+    let projects = client::list_projects(&reconnect).expect("list projects on reconnect");
+    assert_eq!(projects.len(), 2);
+
+    let reconnected_a = client::get_terminal_snapshot(&reconnect, &term_a, 0, None)
+        .expect("snapshot A on reconnect")
+        .expect("full snapshot A");
+    let reconnected_b = client::get_terminal_snapshot(&reconnect, &term_b, 0, None)
+        .expect("snapshot B on reconnect")
+        .expect("full snapshot B");
+    assert!(snapshot_text(&reconnected_a).contains("BARE_TEST_A"));
+    assert!(snapshot_text(&reconnected_b).contains("BARE_TEST_B"));
+
+    // Verify SubscribeTerminal streams an initial snapshot followed by live output.
+    let stream = LocalSocketStream::connect(reconnect.to_name().expect("socket name"))
+        .expect("connect subscriber socket");
+    let mut writer = stream;
+    write_frame(
+        &mut writer,
+        &Request::SubscribeTerminal {
+            terminal_id: term_a.clone(),
+            scroll_offset: 0,
+        },
+    )
+    .expect("send subscribe");
+    let mut reader = std::io::BufReader::new(writer);
+
+    let initial = read_frame::<_, Response>(&mut reader)
+        .expect("read initial snapshot")
+        .expect("non-eof initial snapshot");
+    match initial {
+        Response::TerminalSnapshot(snap) => {
+            assert!(snapshot_text(&snap).contains("BARE_TEST_A"));
+        }
+        other => panic!("expected initial TerminalSnapshot, got {other:?}"),
+    }
+
+    client::send_terminal_input(&reconnect, &term_a, "echo BARE_LIVE_STREAM\n")
+        .expect("send live stream command");
+    let mut saw_stream_marker = false;
+    for _ in 0..20 {
+        match read_frame::<_, Response>(&mut reader).expect("read streamed snapshot") {
+            Some(Response::TerminalSnapshot(snap)) => {
+                if snapshot_text(&snap).contains("BARE_LIVE_STREAM") {
+                    saw_stream_marker = true;
+                    break;
+                }
+            }
+            Some(other) => panic!("unexpected stream frame: {other:?}"),
+            None => break,
+        }
+    }
+    assert!(saw_stream_marker, "did not receive live streamed marker");
+    drop(reader);
+
+    env.shutdown();
+}
+
+#[test]
+fn resizes_kills_terminals_and_cleans_up_on_shutdown() {
+    let mut env = TestEnv::start();
+    let (_proj_a, term_a) = open_and_spawn(&env.endpoint, &env.proj_a);
+
+    client::resize_terminal(&env.endpoint, &term_a, 112, 36).expect("resize terminal");
+    let resized = client::get_terminal_snapshot(&env.endpoint, &term_a, 0, None)
+        .expect("snapshot after resize")
+        .expect("full snapshot");
+    assert_eq!(resized.cols, 112);
+    assert_eq!(resized.rows, 36);
+
+    let unchanged = client::get_terminal_snapshot(&env.endpoint, &term_a, 0, Some(resized.seq))
+        .expect("conditional snapshot");
+    assert!(unchanged.is_none());
+
+    client::kill_terminal(&env.endpoint, &term_a).expect("kill terminal");
+    let status = client::status(&env.endpoint).expect("status after kill");
+    assert_eq!(status.project_count, 1);
+    assert_eq!(status.terminal_count, 0);
+    assert!(client::get_terminal_snapshot(&env.endpoint, &term_a, 0, None).is_err());
+
+    env.shutdown();
+}

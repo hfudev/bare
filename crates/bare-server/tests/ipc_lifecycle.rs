@@ -13,6 +13,16 @@ fn unique_socket_path() -> PathBuf {
     PathBuf::from(format!("/tmp/bare-t-{}-{id}.sock", std::process::id()))
 }
 
+struct Cleanup(PathBuf);
+
+impl Drop for Cleanup {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+        let sidecar = format!("{}.projects.json", self.0.display());
+        let _ = std::fs::remove_file(sidecar);
+    }
+}
+
 fn spawn_daemon(socket_path: &PathBuf) -> Child {
     Command::new(env!("CARGO_BIN_EXE_bare-server"))
         .env(SOCKET_ENV_VAR, socket_path)
@@ -40,6 +50,7 @@ fn wait_for_ping(endpoint: &Endpoint, child: &mut Child) {
 #[test]
 fn ping_status_duplicate_refusal_and_clean_shutdown() {
     let socket_path = unique_socket_path();
+    let _cleanup = Cleanup(socket_path.clone());
     let _ = std::fs::remove_file(&socket_path);
     let endpoint = Endpoint::from_path(&socket_path).expect("short temp endpoint");
 
@@ -72,6 +83,7 @@ fn ping_status_duplicate_refusal_and_clean_shutdown() {
 #[test]
 fn recovers_from_stale_unix_socket() {
     let socket_path = unique_socket_path();
+    let _cleanup = Cleanup(socket_path.clone());
     let _ = std::fs::remove_file(&socket_path);
     // Dropping a raw std UnixListener leaves its socket file behind, simulating a crashed daemon.
     let stale_listener =

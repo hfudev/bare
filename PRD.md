@@ -12,7 +12,7 @@ The repository is a single Cargo workspace paired with a Vite, React, and TypeSc
 
 - `crates/bare-protocol`: typed NDJSON IPC messages (`Request`, `Response`, `ServerStatus`, `ProjectInfo`, `TerminalInfo`, and run-length-encoded `TerminalSnapshot` types), framing helpers with a 4 MiB hard cap, cross-platform local socket endpoint resolution, and blocking client helpers.
 - `crates/bare-server`: background daemon that owns the IPC socket and (in Step 1) `portable-pty` processes parsed through `vt100` (chosen over heavier VT crates for pure-Rust simplicity, zero GUI dependencies, and readability) with ~2000-line scrollback and a lightweight OSC 7 `cwd` tracker. Closing or reopening the GUI reconnects to `bare-server` and restores running per-project terminals instantaneously, while switching projects inside one window never kills active shells.
-- `crates/bare-cli`: `bare` CLI binary exposing `ping`, `status`, `server start`, and `server stop` (with auto-start when `bare-server` is reachable alongside the binary or on `PATH`).
+- `crates/bare-cli`: `bare` CLI binary exposing `ping`, `status`, `projects`, `open <path>`, `server start`, and `server stop` (with auto-start when `bare-server` is reachable alongside the binary or on `PATH`).
 - `src-tauri/`: thin Tauri v2 shell exposing desktop commands backed by `bare-protocol`.
 - `src/`: minimal React + TypeScript UI shell with CSS-variable light/dark theming.
 
@@ -65,8 +65,8 @@ Every formatting pass is guarded by a document version check so slow runs never 
 - [x] Full Step 0 verification (`cargo test`, `cargo clippy`, `tsc`, `vite build`, `cargo build`, isolated CLI smoke test).
 
 ### Step 1 — Persistent Terminals & Multi-Project Switcher
-- [ ] Upgrade `bare-server` to async multiplexing (`tokio`) for concurrent clients and PTY streams.
-- [ ] Implement persistent PTY manager (`portable-pty`) with VT screen grid/scrollback and `cwd` tracking.
+- [x] Upgrade `bare-server` to async multiplexing (`tokio`) for concurrent clients and PTY streams.
+- [x] Implement persistent PTY manager (`portable-pty`) with VT screen grid/scrollback and `cwd` tracking.
 - [ ] Add project registration and single-window multi-project switcher UI.
 - [ ] Add Canvas terminal renderer attached to `bare-server` streams.
 - [ ] Acceptance: switch between 2-3 live projects without killing shells; quit and reopen GUI and restore running terminal screens intact.
@@ -90,11 +90,11 @@ Every formatting pass is guarded by a document version check so slow runs never 
 
 ## 6. Current Status / Agent Handoff
 
-- **Current step:** Step 1 in progress (Commit 1 of 3 — protocol messages).
-- **Last commit:** `feat(protocol): add project and terminal session IPC messages`.
-- **Completed:** Extended `crates/bare-protocol` with `ProjectInfo`, `TerminalInfo`, typed `TerminalColor`, run-length-encoded `TerminalSpan`/`TerminalLine`/`TerminalSnapshot`, project and terminal session `Request`/`Response` variants (including `SubscribeTerminal` streaming), bumped `MAX_FRAME_BYTES` to 4 MiB, added blocking client helpers, and added round-trip and default-field serialization tests. Added a temporary catch-all arm in `bare-server` so the workspace stays green between Step 1 commits.
-- **Verified checks (Step 1, Commit 1):**
-  - `cargo test --workspace` — passed (6 `bare-protocol` unit tests + 2 `bare-server` IPC lifecycle integration tests; 0 failed).
+- **Current step:** Step 1 in progress (Commit 2 of 3 — async server and CLI).
+- **Last commit:** `feat(server,cli): implement async bare-server with persistent portable-pty terminals`.
+- **Completed:** Upgraded `crates/bare-server` to `tokio` + `interprocess::local_socket::tokio` + `portable-pty` + `vt100` across clean modules (`vt.rs` for OSC 7 `cwd`/title callbacks and RLE span encoding, `terminal.rs` for persistent PTY sessions with ~2000-line scrollback and `watch<u64>` change notifications, `state.rs` for canonical-path idempotent project registry persisted via `directories`, and `lib.rs` for concurrent client multiplexing, race-free `Shutdown`, and ~16ms coalesced `SubscribeTerminal` streaming). Added opt-in `tokio` feature and async framing helpers to `bare-protocol`, added `bare projects` and `bare open <path>` to `bare-cli`, and added multi-project isolation, reconnect/stream persistence, resize, kill, and shutdown integration tests.
+- **Verified checks (Step 1, Commit 2):**
+  - `cargo test --workspace` — passed (6 `bare-protocol` unit tests, 2 `bare-server` `vt` unit tests, 2 `ipc_lifecycle` integration tests, 2 `terminals` PTY integration tests; 0 failed).
   - `cargo clippy --workspace --all-targets -- -D warnings` — passed cleanly.
-- **Known notes:** `src-tauri/icons/icon.png` is a valid 64x64 8-bit RGBA placeholder icon; `src-tauri/gen/schemas/` is generated at build time and gitignored. Installed toolchain: `rustc 1.100.1`, `cargo 1.100.1`, `node v26.15.1`, `pnpm 12.31.0`.
-- **Exact next step:** Step 1, Commit 2 — upgrade `crates/bare-server` to async `tokio` + `interprocess::local_socket::tokio` + `portable-pty` + `vt100` (with OSC 7 `cwd` tracking, persisted project registry via `directories`, and ~16ms coalesced `SubscribeTerminal` streaming), extend `bare-cli` with `bare projects` and `bare open <path>`, and add multi-project and reconnect persistence integration tests.
+- **Known notes:** `src-tauri/icons/icon.png` is a valid 64x64 8-bit RGBA placeholder icon; `src-tauri/gen/schemas/` is generated at build time and gitignored. Isolated `BARE_SOCKET` daemons store project metadata in `<socket_path>.projects.json` so tests and smoke checks do not touch the user's real registry. Installed toolchain: `rustc 1.100.1`, `cargo 1.100.1`, `node v26.15.1`, `pnpm 12.31.0`.
+- **Exact next step:** Step 1, Commit 3 — add desktop Tauri commands (including `tauri-plugin-dialog` folder picker and single active `subscribe_terminal` event task), `src/lib/bareApi.ts`, `ProjectSidebar.tsx`, hand-rolled `TerminalCanvas.tsx`, `TerminalPanel.tsx`, and updated `App.tsx`/`app.css`, then run full Step 1 verification.

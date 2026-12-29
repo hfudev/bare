@@ -6,6 +6,12 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-bare-protocol.workspace = true
-interprocess.workspace = true
+bare-protocol = { workspace = true, features = ["tokio"] }
+directories.workspace = true
+interprocess = { workspace = true, features = ["tokio"] }
+portable-pty.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
+tokio.workspace = true
+vt100.workspace = true
