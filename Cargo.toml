@@ -4,6 +4,7 @@ members = [
     "crates/bare-protocol",
     "crates/bare-server",
     "crates/bare-cli",
+    "src-tauri",
 ]
 
 [workspace.package]

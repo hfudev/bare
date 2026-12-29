@@ -48,8 +48,8 @@ Format-on-save follows a deterministic priority order:
 - [x] Root Cargo workspace with `bare-protocol`, `bare-server`, and `bare-cli` (Commit 2).
 - [x] `bare-server` safe stale-socket handling, `Ping`/`Status`/`Shutdown`, and lifecycle integration test.
 - [x] `bare` CLI subcommands (`ping`, `status`, `server start`, `server stop`) with sibling daemon auto-start.
-- [ ] Tauri v2 + Vite/React/TypeScript desktop shell with 3-pane placeholder layout and live `bare-server` status bar (Commit 3).
-- [ ] Full Step 0 verification (`cargo test`, `cargo clippy`, `tsc`, `vite build`, `cargo build`, isolated CLI smoke test).
+- [x] Tauri v2 + Vite/React/TypeScript desktop shell with 3-pane placeholder layout and live `bare-server` status bar (Commit 3).
+- [x] Full Step 0 verification (`cargo test`, `cargo clippy`, `tsc`, `vite build`, `cargo build`, isolated CLI smoke test).
 
 ### Step 1 — Persistent Terminals & Multi-Project Switcher
 - [ ] Upgrade `bare-server` to async multiplexing (`tokio`) for concurrent clients and PTY streams.
@@ -76,9 +76,14 @@ Format-on-save follows a deterministic priority order:
 
 ## 6. Current Status / Agent Handoff
 
-- **Current step:** Step 0 (in progress).
-- **Last commit:** Commit 2 — `feat: scaffold Rust workspace with bare-protocol, bare-server, and bare-cli`.
-- **Completed:** PRD/README/`.gitignore` (Commit 1), plus root Cargo workspace with `bare-protocol` (typed NDJSON messages, capped framing helpers, Unix 104-byte-safe endpoint resolution, blocking client with daemon auto-start), `bare-server` (safe stale-socket recovery, `Ping`/`Status`/`Shutdown`, clean unlink on shutdown), and `bare-cli` (`bare ping`, `bare status [--json]`, `bare server start|stop`).
-- **Verified checks:** `cargo test --workspace` (5 `bare-protocol` unit tests + 2 `bare-server` IPC lifecycle integration tests passed) and `cargo clippy --workspace --all-targets -- -D warnings` (clean).
-- **Known notes:** Repo on `main`; installed toolchain is `rustc 1.100.1`, `cargo 1.100.1`, `node v26.15.1`, `pnpm 12.31.0`.
-- **Exact next step:** Commit 3 — add `src-tauri` to the workspace and scaffold the Tauri v2 + Vite/React/TypeScript desktop shell with a 3-pane placeholder layout and live `bare-server` IPC status bar, then run full Step 0 verification.
+- **Current step:** Step 0 complete — ready for Step 1.
+- **Last commit:** Commit 3 — `feat: scaffold Tauri v2 + Vite React TypeScript desktop shell`.
+- **Completed:** Full Step 0 skeleton across 3 linear commits on `main`: docs/PRD (Commit 1), Rust workspace with `bare-protocol`, `bare-server`, and `bare-cli` (Commit 2), and Tauri v2 (`src-tauri/`) + Vite/React/TypeScript frontend (`src/`) with light/dark CSS-variable theme, 3-pane layout placeholder, live `bare-server` status bar (`Ping` / `Refresh`), and graceful browser-preview fallback (Commit 3).
+- **Verified checks:**
+  - `cargo test --workspace` — passed (5 `bare-protocol` unit tests + 2 `bare-server` IPC lifecycle integration tests; 0 failed).
+  - `cargo clippy --workspace --all-targets -- -D warnings` — passed cleanly.
+  - `pnpm exec tsc --noEmit && pnpm build` — passed cleanly (`dist/index.html`, CSS, JS built in 213ms).
+  - `cargo build --workspace` — passed cleanly (built `target/debug/bare`, `target/debug/bare-server`, `target/debug/bare-desktop`).
+  - Isolated CLI smoke test (`BARE_SOCKET=/tmp/bare-smoke-4797.sock`) — `bare server start`, `bare status --json`, `bare status`, `bare ping`, and `bare server stop` succeeded; socket file removed and daemon PID 4818 exited.
+- **Known notes:** `src-tauri/icons/icon.png` is a valid 64x64 8-bit RGBA placeholder icon; `src-tauri/gen/schemas/` is generated at build time and gitignored. Installed toolchain: `rustc 1.100.1`, `cargo 1.100.1`, `node v26.15.1`, `pnpm 12.31.0`.
+- **Exact next step:** Begin Step 1 — add `tokio` async multiplexing inside `crates/bare-server`, build the persistent PTY manager (`portable-pty`) with VT screen grid/scrollback and `cwd` tracking, extend `bare-protocol` with project and terminal session messages/events, and wire up the single-window multi-project switcher and Canvas terminal renderer in `src/`.
