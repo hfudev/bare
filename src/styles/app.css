@@ -1110,6 +1110,12 @@
     overflow: hidden;
   }
 
+  .cm-def-link {
+    text-decoration: underline;
+    text-underline-offset: 2px;
+    cursor: pointer;
+  }
+
   dialog.quick-open-dialog {
     padding: 0;
     border: 1px solid var(--border-color);

@@ -22,9 +22,14 @@ import {
   EditorSelection,
   EditorState,
   type Extension,
+  StateEffect,
+  StateField,
+  type Text,
 } from "@codemirror/state";
 import {
   crosshairCursor,
+  Decoration,
+  type DecorationSet,
   drawSelection,
   EditorView,
   highlightActiveLine,
@@ -70,6 +75,58 @@ interface CodeMirrorEditorProps {
 }
 
 const programmaticAnnotation = Annotation.define<boolean>();
+
+const IDENT_CHAR_RE = /[\p{L}\p{N}_$]/u;
+const setDefLinkEffect = StateEffect.define<{ from: number; to: number } | null>();
+const defLinkMark = Decoration.mark({ class: "cm-def-link" });
+
+const defLinkField = StateField.define<DecorationSet>({
+  create() {
+    return Decoration.none;
+  },
+  update(value, tr) {
+    let next = tr.docChanged ? Decoration.none : value;
+    for (const effect of tr.effects) {
+      if (effect.is(setDefLinkEffect)) {
+        next = effect.value
+          ? Decoration.set([defLinkMark.range(effect.value.from, effect.value.to)])
+          : Decoration.none;
+      }
+    }
+    return next;
+  },
+  provide: (field) => EditorView.decorations.from(field),
+});
+
+function wordRangeAt(
+  doc: Text,
+  pos: number,
+): { from: number; to: number } | null {
+  if (doc.length === 0) {
+    return null;
+  }
+  const clamped = Math.max(0, Math.min(pos, doc.length));
+  const line = doc.lineAt(clamped);
+  const text = line.text;
+  let offset = clamped - line.from;
+  if (offset >= text.length || !IDENT_CHAR_RE.test(text[offset])) {
+    if (offset > 0 && IDENT_CHAR_RE.test(text[offset - 1])) {
+      offset -= 1;
+    } else {
+      return null;
+    }
+  }
+
+  let start = offset;
+  while (start > 0 && IDENT_CHAR_RE.test(text[start - 1])) {
+    start -= 1;
+  }
+  let end = offset + 1;
+  while (end < text.length && IDENT_CHAR_RE.test(text[end])) {
+    end += 1;
+  }
+  return { from: line.from + start, to: line.from + end };
+}
 
 const LIGHT_HIGHLIGHT = HighlightStyle.define([
   { tag: [t.keyword, t.controlKeyword, t.operatorKeyword], color: "#7e22ce" },
@@ -226,6 +283,20 @@ export function CodeMirrorEditor({
   const onGotoLocationRef = useRef(onGotoLocation);
   const onCallHierarchyRef = useRef(onCallHierarchy);
   const lastJumpNonceRef = useRef<number | null>(null);
+  const modHeldRef = useRef(false);
+  const hoverProbeRef = useRef<{
+    lastCoords: { x: number; y: number } | null;
+    activeRange: { from: number; to: number } | null;
+    cached: { key: string; location: LspLocation | null } | null;
+    seq: number;
+    timer: number | null;
+  }>({
+    lastCoords: null,
+    activeRange: null,
+    cached: null,
+    seq: 0,
+    timer: null,
+  });
 
   activeTabIdRef.current = tabId;
   filePathRef.current = filePath;
@@ -288,6 +359,101 @@ export function CodeMirrorEditor({
       });
   };
 
+  const setDefLinkRange = (
+    view: EditorView,
+    range: { from: number; to: number } | null,
+  ) => {
+    const state = hoverProbeRef.current;
+    const same =
+      state.activeRange?.from === range?.from &&
+      state.activeRange?.to === range?.to;
+    if (same) {
+      return;
+    }
+    state.activeRange = range;
+    view.dispatch({
+      effects: setDefLinkEffect.of(range),
+      annotations: programmaticAnnotation.of(true),
+    });
+  };
+
+  const clearDefLink = (view?: EditorView | null) => {
+    const state = hoverProbeRef.current;
+    if (state.timer !== null) {
+      window.clearTimeout(state.timer);
+      state.timer = null;
+    }
+    state.seq += 1;
+    const target = view ?? viewRef.current;
+    if (target && state.activeRange) {
+      setDefLinkRange(target, null);
+    } else {
+      state.activeRange = null;
+    }
+  };
+
+  const probeDefLinkAt = (
+    view: EditorView,
+    coords: { x: number; y: number },
+  ) => {
+    const state = hoverProbeRef.current;
+    const pos = view.posAtCoords(coords);
+    if (pos === null) {
+      clearDefLink(view);
+      return;
+    }
+    const word = wordRangeAt(view.state.doc, pos);
+    if (!word) {
+      clearDefLink(view);
+      return;
+    }
+
+    const cacheKey = `${filePathRef.current}:${word.from}:${word.to}:${view.state.doc.length}`;
+    if (state.cached && state.cached.key === cacheKey) {
+      if (state.timer !== null) {
+        window.clearTimeout(state.timer);
+        state.timer = null;
+      }
+      setDefLinkRange(view, state.cached.location ? word : null);
+      return;
+    }
+
+    if (state.timer !== null) {
+      window.clearTimeout(state.timer);
+      state.timer = null;
+    }
+    const reqSeq = ++state.seq;
+    const reqDocText = view.state.doc.toString();
+    const { line, col } = posToLsp(view, word.from);
+
+    state.timer = window.setTimeout(() => {
+      state.timer = null;
+      void lspGotoDefinition(
+        filePathRef.current,
+        languageRef.current,
+        reqDocText,
+        line,
+        col,
+        projectRootRef.current,
+      )
+        .then((location) => {
+          if (hoverProbeRef.current.seq !== reqSeq) {
+            return;
+          }
+          hoverProbeRef.current.cached = { key: cacheKey, location };
+          if (!modHeldRef.current || viewRef.current !== view) {
+            return;
+          }
+          setDefLinkRange(view, location ? word : null);
+        })
+        .catch(() => {
+          if (hoverProbeRef.current.seq === reqSeq) {
+            setDefLinkRange(view, null);
+          }
+        });
+    }, 50);
+  };
+
   const buildState = (
     docText: string,
     lang: string,
@@ -302,9 +468,27 @@ export function CodeMirrorEditor({
       EditorState.allowMultipleSelections.of(true),
       rectangularSelection(),
       crosshairCursor(),
+      defLinkField,
       // Alt+Click adds extra cursors; Mod+Click triggers LSP Go-to-Definition.
       EditorView.clickAddsSelectionRange.of((event) => event.altKey),
       EditorView.domEventHandlers({
+        mousemove(event, view) {
+          const coords = { x: event.clientX, y: event.clientY };
+          hoverProbeRef.current.lastCoords = coords;
+          const mod = isMac ? event.metaKey : event.ctrlKey;
+          modHeldRef.current = mod && !event.altKey && !event.shiftKey;
+          if (modHeldRef.current) {
+            probeDefLinkAt(view, coords);
+          } else {
+            clearDefLink(view);
+          }
+          return false;
+        },
+        mouseleave(_event, view) {
+          hoverProbeRef.current.lastCoords = null;
+          clearDefLink(view);
+          return false;
+        },
         mousedown(event, view) {
           const mod = isMac ? event.metaKey : event.ctrlKey;
           if (!mod || event.button !== 0 || event.altKey || event.shiftKey) {
@@ -315,7 +499,20 @@ export function CodeMirrorEditor({
             return false;
           }
           event.preventDefault();
-          triggerGotoDefinition(view, pos);
+          const word = wordRangeAt(view.state.doc, pos);
+          const cacheKey = word
+            ? `${filePathRef.current}:${word.from}:${word.to}:${view.state.doc.length}`
+            : null;
+          const cached =
+            cacheKey && hoverProbeRef.current.cached?.key === cacheKey
+              ? hoverProbeRef.current.cached.location
+              : undefined;
+          clearDefLink(view);
+          if (cached) {
+            onGotoLocationRef.current(cached);
+          } else if (cached === undefined) {
+            triggerGotoDefinition(view, pos);
+          }
           return true;
         },
       }),
@@ -397,12 +594,48 @@ export function CodeMirrorEditor({
     viewRef.current = view;
 
     return () => {
+      clearDefLink(view);
       statesRef.current.set(activeTabIdRef.current, view.state);
       view.destroy();
       viewRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Track modifier key presses/releases so holding Mod over a stationary cursor underlines it.
+  useEffect(() => {
+    const modKey = isMac ? "Meta" : "Control";
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== modKey || event.altKey || event.shiftKey) {
+        return;
+      }
+      modHeldRef.current = true;
+      const view = viewRef.current;
+      const coords = hoverProbeRef.current.lastCoords;
+      if (view && coords) {
+        probeDefLinkAt(view, coords);
+      }
+    };
+    const onKeyUp = (event: KeyboardEvent) => {
+      if (event.key === modKey) {
+        modHeldRef.current = false;
+        clearDefLink();
+      }
+    };
+    const onBlur = () => {
+      modHeldRef.current = false;
+      clearDefLink();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keyup", onKeyUp);
+    window.addEventListener("blur", onBlur);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keyup", onKeyUp);
+      window.removeEventListener("blur", onBlur);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isMac]);
 
   // Prune cached states for closed tabs so memory stays bounded.
   useEffect(() => {
@@ -422,6 +655,8 @@ export function CodeMirrorEditor({
       return;
     }
 
+    hoverProbeRef.current.cached = null;
+    clearDefLink(view);
     statesRef.current.set(prevTabIdRef.current, view.state);
     prevTabIdRef.current = tabId;
 
