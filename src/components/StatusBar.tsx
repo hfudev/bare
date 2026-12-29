@@ -1,4 +1,4 @@
-import { formatUptime, type ServerStatus } from "../lib/ipc";
+import { formatUptime, type ServerStatus } from "../lib/bareApi";
 
 export type ConnectionState =
   | "connecting"

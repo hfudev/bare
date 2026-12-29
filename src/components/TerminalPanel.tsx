@@ -1,0 +1,162 @@
+import {
+  basename,
+  type TerminalInfo,
+  type TerminalSnapshot,
+} from "../lib/bareApi";
+import { TerminalCanvas } from "./TerminalCanvas";
+
+interface TerminalPanelProps {
+  projectName: string | null;
+  terminals: TerminalInfo[];
+  activeTerminalId: string | null;
+  snapshot: TerminalSnapshot | null;
+  scrollOffset: number;
+  isDesktop: boolean;
+  onSelectTerminal: (terminalId: string) => void;
+  onCreateTerminal: () => void;
+  onKillTerminal: (terminalId: string) => void;
+  onInput: (data: string) => void;
+  onResize: (cols: number, rows: number) => void;
+  onScrollChange: (offset: number) => void;
+}
+
+export function TerminalPanel({
+  projectName,
+  terminals,
+  activeTerminalId,
+  snapshot,
+  scrollOffset,
+  isDesktop,
+  onSelectTerminal,
+  onCreateTerminal,
+  onKillTerminal,
+  onInput,
+  onResize,
+  onScrollChange,
+}: TerminalPanelProps) {
+  const activeMeta = terminals.find((t) => t.id === activeTerminalId) ?? null;
+  const alive = snapshot?.alive ?? activeMeta?.alive ?? false;
+  const exitCode = snapshot?.exit_code ?? activeMeta?.exit_code ?? null;
+  const cwd = snapshot?.cwd || activeMeta?.cwd || "";
+
+  return (
+    <section className="terminal-pane" aria-label="Terminal">
+      <div className="terminal-tabbar">
+        <div className="terminal-tabs" role="tablist" aria-label="Terminals">
+          {terminals.map((term, index) => {
+            const isActive = term.id === activeTerminalId;
+            const label =
+              term.title.trim() ||
+              (term.cwd ? basename(term.cwd) : `term ${index + 1}`);
+            return (
+              <div
+                key={term.id}
+                className={
+                  isActive
+                    ? "terminal-tab terminal-tab--active"
+                    : "terminal-tab"
+                }
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={isActive}
+                  className="terminal-tab-select"
+                  onClick={() => onSelectTerminal(term.id)}
+                  title={term.cwd || label}
+                >
+                  <span
+                    className={
+                      term.alive
+                        ? "term-dot term-dot--alive"
+                        : "term-dot term-dot--exited"
+                    }
+                    aria-hidden="true"
+                  />
+                  <span>{label}</span>
+                </button>
+                <button
+                  type="button"
+                  className="terminal-tab-close"
+                  aria-label={`Kill terminal ${label}`}
+                  title="Kill terminal"
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    onKillTerminal(term.id);
+                  }}
+                  disabled={!isDesktop}
+                >
+                  ×
+                </button>
+              </div>
+            );
+          })}
+
+          <button
+            type="button"
+            className="mini-button"
+            onClick={onCreateTerminal}
+            disabled={!isDesktop || !projectName}
+            title="New terminal"
+          >
+            + New
+          </button>
+        </div>
+
+        <div className="terminal-meta">
+          {scrollOffset > 0 ? (
+            <button
+              type="button"
+              className="scrollback-pill"
+              onClick={() => onScrollChange(0)}
+              title="Jump to live bottom"
+            >
+              ↑ {scrollOffset} {scrollOffset === 1 ? "line" : "lines"}
+            </button>
+          ) : null}
+          {cwd ? (
+            <span className="terminal-cwd" title={cwd}>
+              {cwd}
+            </span>
+          ) : null}
+          {activeMeta ? (
+            <span
+              className={
+                alive
+                  ? "pane-badge terminal-state--alive"
+                  : "pane-badge terminal-state--exited"
+              }
+            >
+              {alive
+                ? "Running"
+                : exitCode !== null
+                  ? `Exited (${exitCode})`
+                  : "Exited"}
+            </span>
+          ) : null}
+        </div>
+      </div>
+
+      {!projectName ? (
+        <div className="terminal-empty">
+          Open a project on the left to start a persistent shell inside{" "}
+          <code>bare-server</code>.
+        </div>
+      ) : terminals.length === 0 ? (
+        <div className="terminal-empty">
+          No active terminals in <strong>{projectName}</strong>. Click{" "}
+          <strong>+ New</strong> to spawn one.
+        </div>
+      ) : (
+        <TerminalCanvas
+          snapshot={snapshot}
+          scrollOffset={scrollOffset}
+          disabled={!isDesktop || !activeTerminalId}
+          onInput={onInput}
+          onResize={onResize}
+          onScrollChange={onScrollChange}
+        />
+      )}
+    </section>
+  );
+}

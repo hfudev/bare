@@ -17,7 +17,10 @@ path = "src/main.rs"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-bare-protocol.workspace = true
+bare-protocol = { workspace = true, features = ["tokio"] }
+interprocess = { workspace = true, features = ["tokio"] }
 serde.workspace = true
 serde_json.workspace = true
 tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tokio.workspace = true
