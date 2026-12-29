@@ -28,6 +28,9 @@ pub enum Request {
     KillTerminal {
         terminal_id: String,
     },
+    ClearTerminal {
+        terminal_id: String,
+    },
     SetActiveTerminal {
         project_id: String,
         terminal_id: String,
@@ -153,6 +156,8 @@ pub struct TerminalSpan {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalLine {
     pub spans: Vec<TerminalSpan>,
+    #[serde(default)]
+    pub wrapped: bool,
 }
 
 /// Full visible screen state sent on polling or streaming terminal snapshot updates.
@@ -171,5 +176,11 @@ pub struct TerminalSnapshot {
     pub exit_code: Option<i32>,
     pub scrollback_len: usize,
     pub scroll_offset: usize,
+    #[serde(default)]
+    pub application_cursor: bool,
+    #[serde(default)]
+    pub bracketed_paste: bool,
+    #[serde(default)]
+    pub alternate_screen: bool,
     pub lines: Vec<TerminalLine>,
 }

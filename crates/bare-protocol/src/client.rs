@@ -165,6 +165,19 @@ pub fn kill_terminal(endpoint: &Endpoint, terminal_id: &str) -> Result<(), Clien
     }
 }
 
+/// Clears scrollback history for a terminal session.
+pub fn clear_terminal(endpoint: &Endpoint, terminal_id: &str) -> Result<(), ClientError> {
+    match send_request(
+        endpoint,
+        &Request::ClearTerminal {
+            terminal_id: terminal_id.into(),
+        },
+    )? {
+        Response::Ok => Ok(()),
+        _ => Err(ClientError::UnexpectedResponse),
+    }
+}
+
 /// Marks `terminal_id` as the active terminal for `project_id`.
 pub fn set_active_terminal(
     endpoint: &Endpoint,

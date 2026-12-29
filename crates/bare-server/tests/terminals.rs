@@ -236,6 +236,32 @@ fn resizes_kills_terminals_and_cleans_up_on_shutdown() {
 }
 
 #[test]
+fn clears_terminal_scrollback() {
+    let mut env = TestEnv::start();
+    let (_proj_a, term_a) = open_and_spawn(&env.endpoint, &env.proj_a);
+
+    client::send_terminal_input(
+        &env.endpoint,
+        &term_a,
+        "seq 1 60; printf 'BARE_%s_DONE\\n' SCROLLBACK\n",
+    )
+    .expect("emit scrollback output");
+    let before = wait_for_output(&env.endpoint, &term_a, "BARE_SCROLLBACK_DONE");
+    assert!(
+        before.scrollback_len > 0,
+        "expected non-empty scrollback before clear_terminal"
+    );
+
+    client::clear_terminal(&env.endpoint, &term_a).expect("clear terminal scrollback");
+    let after = client::get_terminal_snapshot(&env.endpoint, &term_a, 0, None)
+        .expect("snapshot after clear")
+        .expect("full snapshot after clear");
+    assert_eq!(after.scrollback_len, 0);
+
+    env.shutdown();
+}
+
+#[test]
 fn answers_vt_device_attribute_queries_over_pty() {
     let mut env = TestEnv::start();
     let (_proj_a, term_a) = open_and_spawn(&env.endpoint, &env.proj_a);

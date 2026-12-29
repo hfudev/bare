@@ -228,6 +228,9 @@ impl TerminalSession {
         let (rows, cols) = screen.size();
         let (cursor_row, cursor_col) = screen.cursor_position();
         let cursor_visible = !screen.hide_cursor() && actual_offset == 0;
+        let application_cursor = screen.application_cursor();
+        let bracketed_paste = screen.bracketed_paste();
+        let alternate_screen = screen.alternate_screen();
         let lines = encode_screen_lines(screen);
         // Always restore the live viewport so other readers and future resizes stay anchored.
         parser.screen_mut().set_scrollback(0);
@@ -248,6 +251,9 @@ impl TerminalSession {
             exit_code,
             scrollback_len,
             scroll_offset: actual_offset,
+            application_cursor,
+            bracketed_paste,
+            alternate_screen,
             lines,
         }
     }
@@ -272,6 +278,24 @@ impl TerminalSession {
             rows: rows.get(),
             alive,
             exit_code,
+        }
+    }
+
+    /// Atomically clears scrollback history and redraws/clears the visible screen.
+    pub fn clear(&self) {
+        let alive = lock_unpoisoned(&self.exit_state).alive;
+        let alt = {
+            let mut parser = lock_unpoisoned(&self.parser);
+            let alt = parser.screen().alternate_screen();
+            parser.screen_mut().clear_scrollback();
+            if !alive && !alt {
+                parser.process(b"\x1b[H\x1b[2J\x1b[3J");
+            }
+            alt
+        };
+        self.seq_tx.send_modify(|seq| *seq += 1);
+        if alive && !alt {
+            let _ = self.write_input("\x0c");
         }
     }
 

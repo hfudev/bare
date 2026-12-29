@@ -152,7 +152,11 @@ mod tests {
             exit_code: Some(0),
             scrollback_len: 120,
             scroll_offset: 3,
+            application_cursor: true,
+            bracketed_paste: true,
+            alternate_screen: false,
             lines: vec![TerminalLine {
+                wrapped: false,
                 spans: vec![
                     TerminalSpan {
                         start_col: 0,
@@ -206,6 +210,9 @@ mod tests {
                 project_id: "p1".into(),
             },
             Request::KillTerminal {
+                terminal_id: "t1".into(),
+            },
+            Request::ClearTerminal {
                 terminal_id: "t1".into(),
             },
             Request::SetActiveTerminal {

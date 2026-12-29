@@ -267,6 +267,13 @@ fn dispatch_request(
             Ok(()) => Response::Ok,
             Err(err) => error_response(err),
         },
+        Request::ClearTerminal { terminal_id } => match state.get_terminal(&terminal_id) {
+            Ok(session) => {
+                session.clear();
+                Response::Ok
+            }
+            Err(err) => error_response(err),
+        },
         Request::SetActiveTerminal {
             project_id,
             terminal_id,

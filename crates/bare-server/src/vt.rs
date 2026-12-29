@@ -257,7 +257,10 @@ pub fn encode_screen_lines(screen: &Screen) -> Vec<TerminalLine> {
         if let Some((_, span)) = current.take() {
             spans.push(span);
         }
-        lines.push(TerminalLine { spans });
+        lines.push(TerminalLine {
+            spans,
+            wrapped: screen.row_wrapped(row),
+        });
     }
 
     lines
