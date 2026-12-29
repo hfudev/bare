@@ -1,7 +1,9 @@
 mod formatter;
+mod lsp;
+mod plugins;
 mod workspace;
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use bare_protocol::frame::{read_frame_async, write_frame_async};
@@ -18,6 +20,9 @@ use tokio::io::BufReader;
 use tokio::sync::oneshot;
 
 const TERMINAL_SNAPSHOT_EVENT: &str = "bare://terminal-snapshot";
+const LSP_DIAGNOSTICS_EVENT: &str = "bare://lsp-diagnostics";
+
+struct PluginState(Mutex<plugins::PluginRegistry>);
 
 /// Latency measurement returned to the frontend by [`ping_server`].
 #[derive(Debug, Clone, Serialize)]
@@ -361,14 +366,215 @@ async fn ensure_settings_file() -> Result<String, String> {
 }
 
 #[tauri::command]
+async fn list_plugins(state: State<'_, PluginState>) -> Result<plugins::PluginRegistry, String> {
+    Ok(state
+        .0
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .clone())
+}
+
+#[tauri::command]
+async fn reload_plugins(state: State<'_, PluginState>) -> Result<plugins::PluginRegistry, String> {
+    let loaded = tauri::async_runtime::spawn_blocking(plugins::load_plugins)
+        .await
+        .map_err(|err| format!("plugin loader failed: {err}"))?;
+    *state.0.lock().unwrap_or_else(|poison| poison.into_inner()) = loaded.clone();
+    Ok(loaded)
+}
+
+#[tauri::command]
+async fn set_editor_theme(theme: Option<String>) -> Result<formatter::EditorSettings, String> {
+    tauri::async_runtime::spawn_blocking(move || formatter::save_theme_setting(theme))
+        .await
+        .map_err(|err| format!("settings worker failed: {err}"))?
+}
+
+#[tauri::command]
+async fn lsp_did_open(
+    plugin_state: State<'_, PluginState>,
+    lsp_state: State<'_, Arc<lsp::LspManager>>,
+    path: String,
+    language: String,
+    content: String,
+    project_root: Option<String>,
+) -> Result<(), String> {
+    let plugin = plugin_state
+        .0
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .find_lsp(&language, &path)
+        .cloned();
+    let Some(plugin) = plugin else {
+        return Ok(());
+    };
+    lsp_state
+        .did_open(&plugin, &path, &language, &content, project_root.as_deref())
+        .await
+}
+
+#[tauri::command]
+async fn lsp_did_change(
+    plugin_state: State<'_, PluginState>,
+    lsp_state: State<'_, Arc<lsp::LspManager>>,
+    path: String,
+    language: String,
+    content: String,
+    project_root: Option<String>,
+) -> Result<(), String> {
+    let plugin = plugin_state
+        .0
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .find_lsp(&language, &path)
+        .cloned();
+    let Some(plugin) = plugin else {
+        return Ok(());
+    };
+    lsp_state
+        .did_change(&plugin, &path, &language, &content, project_root.as_deref())
+        .await
+}
+
+#[tauri::command]
+async fn lsp_did_save(
+    lsp_state: State<'_, Arc<lsp::LspManager>>,
+    path: String,
+    content: String,
+) -> Result<(), String> {
+    lsp_state.did_save(&path, &content);
+    Ok(())
+}
+
+#[tauri::command]
+async fn lsp_did_close(
+    lsp_state: State<'_, Arc<lsp::LspManager>>,
+    path: String,
+) -> Result<(), String> {
+    lsp_state.did_close(&path);
+    Ok(())
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn lsp_hover(
+    plugin_state: State<'_, PluginState>,
+    lsp_state: State<'_, Arc<lsp::LspManager>>,
+    path: String,
+    language: String,
+    content: String,
+    line: u32,
+    col: u32,
+    project_root: Option<String>,
+) -> Result<Option<lsp::LspHover>, String> {
+    let plugin = plugin_state
+        .0
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .find_lsp(&language, &path)
+        .cloned();
+    let Some(plugin) = plugin else {
+        return Ok(None);
+    };
+    lsp_state
+        .hover(
+            &plugin,
+            &path,
+            &language,
+            &content,
+            line,
+            col,
+            project_root.as_deref(),
+        )
+        .await
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn lsp_completion(
+    plugin_state: State<'_, PluginState>,
+    lsp_state: State<'_, Arc<lsp::LspManager>>,
+    path: String,
+    language: String,
+    content: String,
+    line: u32,
+    col: u32,
+    project_root: Option<String>,
+) -> Result<Vec<lsp::LspCompletionItem>, String> {
+    let plugin = plugin_state
+        .0
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .find_lsp(&language, &path)
+        .cloned();
+    let Some(plugin) = plugin else {
+        return Ok(Vec::new());
+    };
+    lsp_state
+        .completion(
+            &plugin,
+            &path,
+            &language,
+            &content,
+            line,
+            col,
+            project_root.as_deref(),
+        )
+        .await
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn lsp_goto_definition(
+    plugin_state: State<'_, PluginState>,
+    lsp_state: State<'_, Arc<lsp::LspManager>>,
+    path: String,
+    language: String,
+    content: String,
+    line: u32,
+    col: u32,
+    project_root: Option<String>,
+) -> Result<Option<lsp::LspLocation>, String> {
+    let plugin = plugin_state
+        .0
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .find_lsp(&language, &path)
+        .cloned();
+    let Some(plugin) = plugin else {
+        return Ok(None);
+    };
+    lsp_state
+        .goto_definition(
+            &plugin,
+            &path,
+            &language,
+            &content,
+            line,
+            col,
+            project_root.as_deref(),
+        )
+        .await
+}
+
+#[tauri::command]
 async fn format_document(
+    plugin_state: State<'_, PluginState>,
+    lsp_state: State<'_, Arc<lsp::LspManager>>,
     path: String,
     language: String,
     content: String,
     project_root: Option<String>,
     version: u64,
 ) -> Result<formatter::FormatResult, String> {
+    let registry = plugin_state
+        .0
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .clone();
     Ok(formatter::format_document(
+        &registry,
+        Some(lsp_state.inner().as_ref()),
         &path,
         &language,
         content,
@@ -380,9 +586,19 @@ async fn format_document(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(SubscriptionState::default())
+        .manage(PluginState(Mutex::new(plugins::load_plugins())))
+        .setup(|app| {
+            use tauri::Manager;
+            let handle = app.handle().clone();
+            let sink: lsp::DiagnosticsSink = Arc::new(move |event| {
+                let _ = handle.emit(LSP_DIAGNOSTICS_EVENT, event);
+            });
+            app.manage(Arc::new(lsp::LspManager::new(Some(sink))));
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             ping_server,
             server_status,
@@ -407,8 +623,30 @@ pub fn run() {
             stat_file_change,
             get_editor_settings,
             ensure_settings_file,
+            set_editor_theme,
+            list_plugins,
+            reload_plugins,
+            lsp_did_open,
+            lsp_did_change,
+            lsp_did_save,
+            lsp_did_close,
+            lsp_hover,
+            lsp_completion,
+            lsp_goto_definition,
             format_document
         ])
-        .run(tauri::generate_context!())
-        .expect("failed to run bare desktop shell");
+        .build(tauri::generate_context!())
+        .expect("failed to build bare desktop shell");
+
+    app.run(|handle, event| {
+        if matches!(event, tauri::RunEvent::Exit) {
+            use tauri::Manager;
+            if let Some(lsp_manager) = handle.try_state::<Arc<lsp::LspManager>>() {
+                let manager = Arc::clone(lsp_manager.inner());
+                tauri::async_runtime::block_on(async move {
+                    manager.shutdown_all().await;
+                });
+            }
+        }
+    });
 }
