@@ -45,9 +45,9 @@ Format-on-save follows a deterministic priority order:
 
 ### Step 0 — Skeleton & Daemon IPC
 - [x] Initial `PRD.md`, `.gitignore`, and concise `README.md` (Commit 1).
-- [ ] Root Cargo workspace with `bare-protocol`, `bare-server`, and `bare-cli` (Commit 2).
-- [ ] `bare-server` safe stale-socket handling, `Ping`/`Status`/`Shutdown`, and lifecycle integration test.
-- [ ] `bare` CLI subcommands (`ping`, `status`, `server start`, `server stop`) with sibling daemon auto-start.
+- [x] Root Cargo workspace with `bare-protocol`, `bare-server`, and `bare-cli` (Commit 2).
+- [x] `bare-server` safe stale-socket handling, `Ping`/`Status`/`Shutdown`, and lifecycle integration test.
+- [x] `bare` CLI subcommands (`ping`, `status`, `server start`, `server stop`) with sibling daemon auto-start.
 - [ ] Tauri v2 + Vite/React/TypeScript desktop shell with 3-pane placeholder layout and live `bare-server` status bar (Commit 3).
 - [ ] Full Step 0 verification (`cargo test`, `cargo clippy`, `tsc`, `vite build`, `cargo build`, isolated CLI smoke test).
 
@@ -77,8 +77,8 @@ Format-on-save follows a deterministic priority order:
 ## 6. Current Status / Agent Handoff
 
 - **Current step:** Step 0 (in progress).
-- **Last commit:** Commit 1 — `docs: add initial PRD and project roadmap`.
-- **Completed:** Product requirements, architecture spec, declarative plugin spec, format-on-save design, roadmap checklist, `.gitignore`, and concise `README.md`.
-- **Verified checks:** None yet (docs-only commit).
-- **Known notes:** Repo started empty on `main`; installed toolchain is `rustc 1.100.1`, `cargo 1.100.1`, `node v26.15.1`, `pnpm 12.31.0`.
-- **Exact next step:** Commit 2 — scaffold root `Cargo.toml` workspace with `crates/bare-protocol`, `crates/bare-server`, and `crates/bare-cli`, verify with `cargo test --workspace` and `cargo clippy --workspace --all-targets -- -D warnings`, and update this section.
+- **Last commit:** Commit 2 — `feat: scaffold Rust workspace with bare-protocol, bare-server, and bare-cli`.
+- **Completed:** PRD/README/`.gitignore` (Commit 1), plus root Cargo workspace with `bare-protocol` (typed NDJSON messages, capped framing helpers, Unix 104-byte-safe endpoint resolution, blocking client with daemon auto-start), `bare-server` (safe stale-socket recovery, `Ping`/`Status`/`Shutdown`, clean unlink on shutdown), and `bare-cli` (`bare ping`, `bare status [--json]`, `bare server start|stop`).
+- **Verified checks:** `cargo test --workspace` (5 `bare-protocol` unit tests + 2 `bare-server` IPC lifecycle integration tests passed) and `cargo clippy --workspace --all-targets -- -D warnings` (clean).
+- **Known notes:** Repo on `main`; installed toolchain is `rustc 1.100.1`, `cargo 1.100.1`, `node v26.15.1`, `pnpm 12.31.0`.
+- **Exact next step:** Commit 3 — add `src-tauri` to the workspace and scaffold the Tauri v2 + Vite/React/TypeScript desktop shell with a 3-pane placeholder layout and live `bare-server` IPC status bar, then run full Step 0 verification.
