@@ -1,3 +1,6 @@
+mod formatter;
+mod workspace;
+
 use std::sync::Mutex;
 use std::time::Instant;
 
@@ -281,6 +284,100 @@ async fn connect_tokio(endpoint: &Endpoint) -> Result<TokioStream, String> {
         .map_err(|err| err.to_string())
 }
 
+#[tauri::command]
+async fn list_directory(
+    root_path: String,
+    rel_path: String,
+) -> Result<Vec<workspace::FileEntry>, String> {
+    tauri::async_runtime::spawn_blocking(move || workspace::list_directory(&root_path, &rel_path))
+        .await
+        .map_err(|err| format!("workspace worker failed: {err}"))?
+}
+
+#[tauri::command]
+async fn list_project_files(
+    root_path: String,
+    limit: Option<usize>,
+) -> Result<Vec<workspace::ProjectFile>, String> {
+    tauri::async_runtime::spawn_blocking(move || workspace::list_project_files(&root_path, limit))
+        .await
+        .map_err(|err| format!("workspace worker failed: {err}"))?
+}
+
+#[tauri::command]
+async fn search_project_text(
+    root_path: String,
+    query: String,
+    case_sensitive: Option<bool>,
+    max_results: Option<usize>,
+) -> Result<workspace::SearchResponse, String> {
+    let sensitive = case_sensitive.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || {
+        workspace::search_project_text(&root_path, &query, sensitive, max_results)
+    })
+    .await
+    .map_err(|err| format!("workspace worker failed: {err}"))?
+}
+
+#[tauri::command]
+async fn read_file_text(path: String) -> Result<workspace::FileReadResult, String> {
+    tauri::async_runtime::spawn_blocking(move || workspace::read_file_text(&path))
+        .await
+        .map_err(|err| format!("workspace worker failed: {err}"))?
+}
+
+#[tauri::command]
+async fn write_file_text(path: String, content: String) -> Result<workspace::FileMeta, String> {
+    tauri::async_runtime::spawn_blocking(move || workspace::write_file_text(&path, &content))
+        .await
+        .map_err(|err| format!("workspace worker failed: {err}"))?
+}
+
+#[tauri::command]
+async fn stat_file_change(
+    path: String,
+    known_mtime_ms: Option<u64>,
+    known_hash: Option<String>,
+) -> Result<workspace::FileChangeStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        workspace::stat_file_change(&path, known_mtime_ms, known_hash.as_deref())
+    })
+    .await
+    .map_err(|err| format!("workspace worker failed: {err}"))?
+}
+
+#[tauri::command]
+async fn get_editor_settings() -> Result<formatter::EditorSettings, String> {
+    tauri::async_runtime::spawn_blocking(formatter::load_settings)
+        .await
+        .map_err(|err| format!("settings worker failed: {err}"))
+}
+
+#[tauri::command]
+async fn ensure_settings_file() -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(formatter::ensure_settings_file)
+        .await
+        .map_err(|err| format!("settings worker failed: {err}"))?
+}
+
+#[tauri::command]
+async fn format_document(
+    path: String,
+    language: String,
+    content: String,
+    project_root: Option<String>,
+    version: u64,
+) -> Result<formatter::FormatResult, String> {
+    Ok(formatter::format_document(
+        &path,
+        &language,
+        content,
+        project_root.as_deref(),
+        version,
+    )
+    .await)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -301,7 +398,16 @@ pub fn run() {
             send_terminal_input,
             resize_terminal,
             get_terminal_snapshot,
-            subscribe_terminal
+            subscribe_terminal,
+            list_directory,
+            list_project_files,
+            search_project_text,
+            read_file_text,
+            write_file_text,
+            stat_file_change,
+            get_editor_settings,
+            ensure_settings_file,
+            format_document
         ])
         .run(tauri::generate_context!())
         .expect("failed to run bare desktop shell");

@@ -18,6 +18,8 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 bare-protocol = { workspace = true, features = ["tokio"] }
+directories.workspace = true
+ignore.workspace = true
 interprocess = { workspace = true, features = ["tokio"] }
 serde.workspace = true
 serde_json.workspace = true
