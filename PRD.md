@@ -10,21 +10,19 @@ Strict non-goals: zero AI features, zero telemetry or analytics, and zero execut
 
 The repository is a single Cargo workspace paired with a Vite, React, and TypeScript frontend:
 
-- `crates/bare-protocol`: typed NDJSON IPC messages (`Request`, `Response`, `ServerStatus`, `ProjectInfo`, `TerminalInfo`, and run-length-encoded `TerminalSnapshot` types), framing helpers with a 4 MiB hard cap, cross-platform local socket endpoint resolution, and blocking client helpers.
-- `crates/bare-server`: background daemon that owns the IPC socket and (in Step 1) `portable-pty` processes parsed through `vt100` (chosen over heavier VT crates for pure-Rust simplicity, zero GUI dependencies, and readability) with ~2000-line scrollback and a lightweight OSC 7 `cwd` tracker. Closing or reopening the GUI reconnects to `bare-server` and restores running per-project terminals instantaneously, while switching projects inside one window never kills active shells.
-- `crates/bare-cli`: `bare` CLI binary exposing `ping`, `status`, `projects`, `open <path>`, `server start`, and `server stop` (with auto-start when `bare-server` is reachable alongside the binary or on `PATH`).
-- `src-tauri/`: thin Tauri v2 shell exposing desktop commands backed by `bare-protocol`, native folder selection (`tauri-plugin-dialog`), and a single active `subscribe_terminal` event forwarder (`bare://terminal-snapshot`).
-- `src/`: minimal React + TypeScript UI shell with CSS-variable light/dark theming, single-window project switcher (`ProjectSidebar.tsx`), and a lightweight DOM terminal viewport (`TerminalView.tsx`, zero external terminal UI libraries).
-
-Step 0 keeps `bare-server` deliberately simple with synchronous `std::io` over `interprocess` local sockets so the wire protocol and daemon lifecycle are easy to read. Step 1 will introduce `tokio` inside `bare-server` when concurrent PTY I/O and multi-client streaming are required.
+- `crates/bare-protocol`: typed NDJSON IPC messages (`Request`, `Response`, `ServerStatus`, `ProjectInfo`, `TerminalInfo`, and run-length-encoded `TerminalSnapshot` types), framing helpers with a 4 MiB hard cap, cross-platform local socket endpoint resolution, `expand_tilde`, blocking client helpers, and shared declarative plugin catalog/installer helpers (`plugins`).
+- `crates/bare-server`: async `tokio`-multiplexed background daemon owning the IPC socket, persistent `portable-pty` processes parsed through `vt100` (chosen over heavier VT crates for pure-Rust simplicity, zero GUI dependencies, and readability) with ~2000-line scrollback, OSC 7 `cwd` tracking, VT query responses, locale/`TERM_PROGRAM` env sanitization, and CLI-to-GUI handoff routing. Closing or reopening the GUI reconnects to `bare-server` and restores running per-project terminals instantaneously, while switching projects inside one window never kills active shells.
+- `crates/bare-cli`: `bare` CLI binary exposing `bare .`, `bare file:line:col`, `ping`, `status`, `projects`, `open <path>`, `server start`, `server stop`, and `plugin list|install|remove` (with auto-start when `bare-server` is reachable alongside the binary or on `PATH`).
+- `src-tauri/`: thin Tauri v2 shell exposing desktop commands backed by `bare-protocol`, native folder selection (`tauri-plugin-dialog`), a single active `subscribe_terminal` event forwarder (`bare://terminal-snapshot`), `.gitignore`-aware workspace/search, declarative plugin loader, navigation-only Rust LSP client, 2-tier CLI formatter, and a thin `#[cfg(target_os = "macos")]` layer.
+- `src/`: minimal React + TypeScript UI shell with CSS-variable light/dark theming, CodeMirror 6 editor, single-window project switcher (`ProjectSidebar.tsx`), lightweight DOM terminal viewport (`TerminalView.tsx`, zero external terminal UI libraries), `QuickOpenDialog.tsx`, and `PluginsDialog.tsx`.
 
 Cross-platform core abstractions are built in from Day 1:
 
 - `interprocess` for local IPC (Unix domain sockets on Unix, named pipes on Windows), respecting macOS's 104-byte `sockaddr_un.sun_path` limit by defaulting to `/tmp/bare-<uid>/server.sock` unless `BARE_SOCKET` overrides it.
-- `portable-pty` for pseudo-terminals (Step 1).
-- `directories` for OS-standard config and data locations (Steps 1-3).
-- `Mod` keymap abstraction mapping to `Cmd` on macOS and `Ctrl` elsewhere (Steps 2-4).
-- A thin `#[cfg(target_os = "macos")]` layer for macOS window and bundling polish (Step 4).
+- `portable-pty` for pseudo-terminals.
+- `directories` for OS-standard config and data locations.
+- `Mod` keymap abstraction mapping to `Cmd` on macOS and `Ctrl` elsewhere.
+- A thin `#[cfg(target_os = "macos")]` layer for macOS window and bundling polish.
 
 ## 3. Declarative-Only Plugin Spec
 
@@ -42,6 +40,8 @@ command = "ruff"
 args = ["format", "--stdin-filename", "{file}", "-"]
 timeout_ms = 5000 # optional (default 5000)
 ```
+
+A built-in curated catalog (`go`, `rust`, `python`, `typescript`, `cpp`, `catppuccin-mocha`, `tokyo-night`, `github-light`) and remote `.toml`/`.json` URL downloads are supported via `bare plugin list|install|remove` and the in-app **Plugins** dialog, storing managed LSP and formatter binaries under `~/.config/bare/bin/`.
 
 ## 4. Format-on-Save Design
 
@@ -66,38 +66,40 @@ Every formatting pass is guarded by a document version check so slow runs never 
 - [x] Upgrade `bare-server` to async multiplexing (`tokio`) for concurrent clients and PTY streams.
 - [x] Implement persistent PTY manager (`portable-pty`) with VT screen grid/scrollback and `cwd` tracking.
 - [x] Add project registration and single-window multi-project switcher UI.
-- [x] Add Canvas terminal renderer attached to `bare-server` streams.
+- [x] Add lightweight DOM terminal viewport (`TerminalView.tsx`) attached to `bare-server` streams (replacing the earlier Canvas renderer).
 - [x] Acceptance: switch between 2-3 live projects without killing shells; quit and reopen GUI and restore running terminal screens intact.
 
 ### Step 2 — Editor Core & Project Navigation
 - [x] `.gitignore`-aware file tree sidebar (`ignore`).
 - [x] `Mod+P` quick open and project-wide text search (`ignore`).
-- [x] CodeMirror 6 editor with tabs, multi-cursor, basic highlighting, save, and external disk change sync.
-- [x] User-configured external CLI (`stdin -> stdout`) format-on-save with document version guard, `trimTrailingWhitespace`, and `insertFinalNewline` (plugin and LSP layers added in Step 3).
+- [x] CodeMirror 6 editor with tabs, `Mod+D` multi-cursor, built-in highlighting (JS/TS, Rust, Python, Go, C/C++, HTML, CSS, JSON, YAML, Markdown, TOML, Shell, Dockerfile), save, and focus-only silent reload of unmodified tabs.
+- [x] 2-tier external CLI (`stdin -> stdout`) format-on-save (`settings.json` > `[formatter]` plugin) with document version guard, `trimTrailingWhitespace`, and `insertFinalNewline`.
 
 ### Step 3 — Declarative Plugins & Unified LSP Client
-- [x] Load declarative `Theme` JSON plugins from `~/.config/bare/plugins/themes/`.
-- [x] Load declarative `LSP` `[lsp]` manifests (plus optional syntax grammar) from `~/.config/bare/plugins/languages/`.
-- [x] Load declarative `Formatter` `[formatter]` manifests from `~/.config/bare/plugins/languages/*/plugin.toml`, wired into 2-tier format-on-save precedence (user config override > `Formatter` plugin) with document version guard and `timeout_ms`.
-- [x] Implement unified Rust LSP client supporting completion, hover, go-to-definition, diagnostics, and `textDocument/formatting` fallback.
+- [x] Load declarative `Theme` JSON plugins from `~/.config/bare/plugins/themes/*.json`.
+- [x] Load declarative `LSP` `[lsp]` manifests from `~/.config/bare/plugins/languages/<name>/plugin.toml`.
+- [x] Load declarative `Formatter` `[formatter]` manifests from `~/.config/bare/plugins/languages/<name>/plugin.toml`, wired into 2-tier format-on-save precedence (user config override > `Formatter` plugin) with document version guard and `timeout_ms`.
+- [x] Provide built-in plugin catalog, remote `.toml`/`.json` URL downloads, and managed binaries under `~/.config/bare/bin/` via `bare plugin list|install|remove` and the in-app **Plugins** dialog.
+- [x] Implement navigation-only Rust LSP client (`F12` / `Mod+Click` go to definition with `Mod+Hover` underline, `Shift+F12` callers & callees).
 
 ### Step 4 — CLI Handoff, Keymap Polish & Bundling
 - [x] Support `bare .` and `bare file:line:col` single-instance handoff to the running GUI window.
-- [x] Polish `Mod` keymap defaults and macOS-native ergonomics inside the thin `#[cfg(target_os = "macos")]` layer.
-- [x] Produce a clean macOS `.app` bundle via Tauri bundling.
+- [x] Polish minimalist `Mod` keymaps (`Mod+,`, `Mod+1..9`, `Mod+Shift+1..9`, `Mod+P`, `Mod+S`, `Mod+W`, `Mod+Shift+W`, `Mod+F`/`Mod+Alt+F`, `Mod+Shift+F`, `Mod+D`, `F12`/`Mod+Click`, `Shift+F12`) and macOS-native ergonomics inside the thin `#[cfg(target_os = "macos")]` layer.
+- [x] Produce a clean self-contained macOS `.app`, `.dmg`, and `.tar.gz` bundle via Tauri bundling (`scripts/bundle-macos.sh`).
 
 ## 6. Current Status / Agent Handoff
 
-- **Current step:** Steps 0–4 complete (v0.1 roadmap finished).
-- **Last commit:** `feat(macos,desktop): polish Mod keymaps, native macOS layer, and .app bundling` (following `feat(cli,server): add bare . and file:line:col single-instance handoff`).
+- **Current step:** Steps 0–4 and post-v0.1 simplifications complete.
+- **Latest code commit:** `02c19db` (`refactor(editor,plugins,styles): simplify disk sync, formatters, toolbar, and CSS`).
 - **Completed:**
-  - Step 4 backend/CLI: `OpenTarget`, `Request::HandoffOpen`, `Request::SubscribeGuiEvents`, `Response::HandoffAccepted`, and `Response::OpenTarget` in `bare-protocol`; live broadcast + bounded pre-launch queueing in `bare-server`; `bare .` and `bare file[:line[:col]]` parsing (preserving literal filenames with colons and walking up to `.git`), project auto-open, and GUI launch fallback in `bare-cli`.
-  - Step 4 desktop/macOS: thin `#[cfg(target_os = "macos")]` layer in `src-tauri/src/macos.rs` (native menu bar with Edit responders, Dock reopen handler, window focus activation); persistent `bare-server` GUI handoff listener in `src-tauri/src/lib.rs`; cross-platform `Mod` shortcuts (`Mod+,`, ``Mod+` ``, `Mod+E`, `Mod+Shift+T`, `Mod+Shift+[/]`) with double-fire guard.
-  - Step 4 bundling: minimalist `>_` macOS `.icns` + PNG icon set, updated `src-tauri/tauri.conf.json`, `scripts/bundle-macos.sh` (`pnpm run bundle:macos`) embedding `bare-server` and `bare` inside `Bare.app/Contents/MacOS/`, and updated `README.md`.
-- **Verified checks (Step 4):**
-  - `cargo test --workspace` — passed (6 `bare-protocol`, 3 `bare-server` unit, 2 `ipc_lifecycle`, 4 `terminals` including live/queued handoff, 2 `bare-cli` unit, 11 `bare-desktop` unit; 28 passed, 0 failed).
+  - Persistent daemon & terminal stack: `bare-protocol` (`expand_tilde`, NDJSON framing, shared plugin catalog/installer), async `tokio` `bare-server` (`portable-pty` + `vt100`, OSC 7 `cwd`, VT query replies, locale/`TERM_PROGRAM` sanitization, atomic `ClearTerminal`, live/queued GUI handoff), and DOM `TerminalView.tsx` viewport.
+  - Editor & navigation: `.gitignore`-aware file tree and project search, `Mod+P` quick open, CodeMirror 6 with `Mod+D` multi-cursor and highlighting for JS/TS, Rust, Python, Go, C/C++, HTML, CSS, JSON, YAML, Markdown, TOML, Shell, and Dockerfile, focus-only reload of unmodified tabs, and single-pass 2-tier CLI format-on-save (`settings.json` > `[formatter]` plugin) with whitespace hygiene.
+  - Plugins & LSP: declarative `themes/*.json` and `languages/<name>/plugin.toml` (`[lsp]` + `[formatter]`), built-in catalog and remote URL downloads with managed `~/.config/bare/bin/` binaries (`bare plugin list|install|remove` and **Plugins** dialog), and navigation-only Rust LSP client (`F12` / `Mod+Click` definition with `Mod+Hover` underline, `Shift+F12` callers & callees).
+  - Desktop, macOS & packaging: minimalist declarative `Mod` keymaps (`src/lib/keymaps.ts`), thin `#[cfg(target_os = "macos")]` layer (`src-tauri/src/macos.rs`), `bare .` / `bare file:line:col` single-instance handoff, simplified CSS tokens, and GitHub Actions macOS bundling workflow (`.github/workflows/build.yml`).
+- **Verified checks:**
+  - `cargo test --workspace` — passed (9 `bare-protocol`, 3 `bare-server` unit, 2 `ipc_lifecycle`, 6 `terminals`, 2 `bare-cli` unit, 10 `bare-desktop` unit; 32 passed, 0 failed).
   - `cargo clippy --workspace --all-targets -- -D warnings` — passed cleanly.
-  - `pnpm build` (`tsc --noEmit && vite build`) — passed cleanly (`dist/index.html` 0.44 kB, CSS 19.56 kB, JS 1,024.77 kB, built in 113ms).
   - `cargo build --workspace` — passed cleanly.
-  - `pnpm run bundle:macos` — built self-contained `target/release/bundle/macos/Bare.app` (19 MiB) with `bare-desktop`, `bare-server`, `bare`, `icon.icns`, and validated `Info.plist` (`plutil -lint: OK`).
-- **Known notes:** `src-tauri/gen/schemas/` and `target/release/bundle/macos/Bare.app` are generated at build time and gitignored. Isolated `BARE_SOCKET` daemons store project metadata in `<socket_path>.projects.json`.
+  - `pnpm build` (`tsc --noEmit && vite build`) — passed cleanly (`dist/index.html` 0.44 kB, CSS 18.94 kB, JS 1,117.37 kB, built in 103ms).
+  - `pnpm run bundle:macos` — built and validated `target/release/bundle/macos/Bare.app` (19M; `bare-desktop` 15M, `bare-server` 1.8M, `bare` 1.5M, `icon.icns`, `codesign --verify --deep --strict` OK, `plutil -lint: OK`), `target/dist/Bare-macos-arm64.dmg` (6.4M), and `target/dist/Bare-macos-arm64.tar.gz` (5.7M).
+- **Known notes:** `src-tauri/gen/schemas/`, `target/release/bundle/macos/Bare.app`, and `target/dist/` are generated at build time and gitignored. Isolated `BARE_SOCKET` daemons store project metadata in `<socket_path>.projects.json`.
