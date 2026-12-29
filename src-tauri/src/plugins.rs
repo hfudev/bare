@@ -2,7 +2,7 @@
 //!
 //! Zero scripts or dynamic code are ever loaded from `~/.config/bare/plugins/`.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -12,7 +12,6 @@ use serde::{Deserialize, Serialize};
 use crate::formatter;
 
 const DEFAULT_TIMEOUT_MS: u64 = 5_000;
-const MAX_GRAMMAR_RULES: usize = 200;
 
 fn default_timeout_ms() -> u64 {
     DEFAULT_TIMEOUT_MS
@@ -66,27 +65,11 @@ pub struct FormatterPlugin {
     pub source_path: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
-pub struct GrammarRule {
-    pub pattern: String,
-    pub scope: String,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct GrammarPlugin {
-    pub id: String,
-    pub languages: Vec<String>,
-    pub extensions: Vec<String>,
-    pub scope_name: String,
-    pub rules: Vec<GrammarRule>,
-}
-
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct PluginRegistry {
     pub themes: Vec<ThemePlugin>,
     pub lsp_plugins: Vec<LspPlugin>,
     pub formatter_plugins: Vec<FormatterPlugin>,
-    pub grammars: Vec<GrammarPlugin>,
     pub warnings: Vec<String>,
 }
 
@@ -167,7 +150,6 @@ pub fn load_plugins_from(root: &Path) -> PluginRegistry {
     registry.themes.sort_by(|a, b| a.id.cmp(&b.id));
     registry.lsp_plugins.sort_by(|a, b| a.id.cmp(&b.id));
     registry.formatter_plugins.sort_by(|a, b| a.id.cmp(&b.id));
-    registry.grammars.sort_by(|a, b| a.id.cmp(&b.id));
     registry
 }
 
@@ -344,15 +326,6 @@ struct PluginManifest {
     lsp: Option<RawLspSection>,
     #[serde(default)]
     formatter: Option<RawFormatterSection>,
-    #[serde(default)]
-    grammar: Option<RawGrammarRef>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(untagged)]
-enum RawGrammarRef {
-    Path(String),
-    Table { path: String },
 }
 
 #[derive(Debug, Deserialize)]
@@ -461,7 +434,7 @@ fn push_formatter(
 }
 
 fn load_language_manifests(dir: &Path, registry: &mut PluginRegistry) {
-    for (id, plugin_dir, manifest_path, manifest) in
+    for (id, _plugin_dir, manifest_path, manifest) in
         read_plugin_manifests(dir, "language", &mut registry.warnings)
     {
         let mut plugin_langs = normalize_list(manifest.languages, false);
@@ -512,18 +485,6 @@ fn load_language_manifests(dir: &Path, registry: &mut PluginRegistry) {
                 &manifest_path,
             );
         }
-
-        if let Some(grammar_ref) = manifest.grammar {
-            let rel_path = match grammar_ref {
-                RawGrammarRef::Path(path) | RawGrammarRef::Table { path } => path,
-            };
-            match load_tm_grammar(&id, &plugin_langs, &plugin_exts, &plugin_dir.join(rel_path)) {
-                Ok(grammar) => registry.grammars.push(grammar),
-                Err(err) => registry
-                    .warnings
-                    .push(format!("language {id}: grammar error: {err}")),
-            }
-        }
     }
 }
 
@@ -547,79 +508,6 @@ fn load_formatter_manifests(dir: &Path, registry: &mut PluginRegistry) {
             fmt,
             &manifest_path,
         );
-    }
-}
-
-fn load_tm_grammar(
-    id: &str,
-    languages: &[String],
-    extensions: &[String],
-    path: &Path,
-) -> Result<GrammarPlugin, String> {
-    let raw = fs::read_to_string(path).map_err(|err| format!("failed to read grammar: {err}"))?;
-    let json =
-        serde_json::from_str::<serde_json::Value>(&raw).map_err(|err| format!("invalid JSON: {err}"))?;
-
-    let scope_name = json
-        .get("scopeName")
-        .and_then(|v| v.as_str())
-        .unwrap_or(id)
-        .to_string();
-    let repo = json.get("repository").and_then(|v| v.as_object());
-    let mut rules = Vec::new();
-    let mut visited = HashSet::new();
-
-    if let Some(patterns) = json.get("patterns").and_then(|v| v.as_array()) {
-        collect_tm_patterns(patterns, repo, &mut visited, &mut rules);
-    }
-
-    Ok(GrammarPlugin {
-        id: id.to_string(),
-        languages: languages.to_vec(),
-        extensions: extensions.to_vec(),
-        scope_name,
-        rules,
-    })
-}
-
-fn collect_tm_patterns(
-    patterns: &[serde_json::Value],
-    repo: Option<&serde_json::Map<String, serde_json::Value>>,
-    visited: &mut HashSet<String>,
-    out: &mut Vec<GrammarRule>,
-) {
-    for item in patterns {
-        if out.len() >= MAX_GRAMMAR_RULES {
-            return;
-        }
-        if let Some(include) = item.get("include").and_then(|v| v.as_str())
-            && let Some(key) = include.strip_prefix('#')
-            && visited.insert(key.to_string())
-            && let Some(target) = repo.and_then(|r| r.get(key))
-        {
-            if let Some(sub_patterns) = target.get("patterns").and_then(|v| v.as_array()) {
-                collect_tm_patterns(sub_patterns, repo, visited, out);
-            } else {
-                collect_tm_patterns(std::slice::from_ref(target), repo, visited, out);
-            }
-            continue;
-        }
-
-        if let Some(pattern) = item.get("match").and_then(|v| v.as_str())
-            && let Some(scope) = item.get("name").and_then(|v| v.as_str())
-        {
-            out.push(GrammarRule {
-                pattern: pattern.to_string(),
-                scope: scope.to_string(),
-            });
-        } else if let Some(begin) = item.get("begin").and_then(|v| v.as_str())
-            && let Some(scope) = item.get("name").and_then(|v| v.as_str())
-        {
-            out.push(GrammarRule {
-                pattern: begin.to_string(),
-                scope: scope.to_string(),
-            });
-        }
     }
 }
 
@@ -772,7 +660,7 @@ mod tests {
     }
 
     #[test]
-    fn loads_themes_lsp_formatter_grammars_and_records_warnings() {
+    fn loads_themes_lsp_formatters_and_records_warnings() {
         let dir = TempDir::new("load");
         let plugins_root = dir.path();
 
@@ -792,14 +680,12 @@ mod tests {
         .expect("write theme");
         fs::write(plugins_root.join("themes/broken.json"), "{ not json").expect("write broken theme");
 
-        // Combined language plugin (`[lsp]`, `[formatter]`, and TextMate grammar).
+        // Combined language plugin (`[lsp]` and `[formatter]`).
         let py_dir = plugins_root.join("languages/python");
         fs::create_dir_all(&py_dir).expect("create python plugin dir");
         fs::write(
             py_dir.join("plugin.toml"),
             r#"
-grammar = "python.tmLanguage.json"
-
 [lsp]
 languages = ["python"]
 extensions = [".py"]
@@ -820,19 +706,6 @@ timeout_ms = 2500
 "#,
         )
         .expect("write python plugin.toml");
-        fs::write(
-            py_dir.join("python.tmLanguage.json"),
-            r##"{
-              "scopeName": "source.python",
-              "patterns": [{ "include": "#keywords" }, { "match": "#.*$", "name": "comment.line" }],
-              "repository": {
-                "keywords": {
-                  "patterns": [{ "match": "\\b(def|return)\\b", "name": "keyword.control" }]
-                }
-              }
-            }"##,
-        )
-        .expect("write grammar");
 
         // Standalone formatter plugin.
         let fmt_dir = plugins_root.join("formatters/prettier");
@@ -874,10 +747,6 @@ args = ["--stdin-filepath", "{file}"]
         let json_fmt = registry.find_formatter("plaintext", "/tmp/data.json").expect("json fmt");
         assert_eq!(json_fmt.command, "prettier");
         assert_eq!(json_fmt.timeout_ms, 5000);
-
-        assert_eq!(registry.grammars.len(), 1);
-        assert_eq!(registry.grammars[0].scope_name, "source.python");
-        assert_eq!(registry.grammars[0].rules.len(), 2);
 
         assert_eq!(registry.warnings.len(), 1);
         assert!(registry.warnings[0].contains("broken"));

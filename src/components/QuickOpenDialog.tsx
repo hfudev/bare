@@ -1,15 +1,10 @@
 import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
 
-import {
-  listProjectFiles,
-  PREVIEW_FILES,
-  type ProjectFile,
-} from "../lib/bareApi";
+import { listProjectFiles, type ProjectFile } from "../lib/bareApi";
 
 interface QuickOpenDialogProps {
   open: boolean;
   projectRoot: string | null;
-  isDesktop: boolean;
   onClose: () => void;
   onSelectFile: (absPath: string, relPath: string) => void;
 }
@@ -49,7 +44,6 @@ function scoreFile(file: ProjectFile, rawQuery: string): number {
 export function QuickOpenDialog({
   open,
   projectRoot,
-  isDesktop,
   onClose,
   onSelectFile,
 }: QuickOpenDialogProps) {
@@ -117,10 +111,6 @@ export function QuickOpenDialog({
     if (!open || !projectRoot) {
       return;
     }
-    if (!isDesktop) {
-      setFiles(PREVIEW_FILES);
-      return;
-    }
 
     let cancelled = false;
     setLoading(true);
@@ -144,7 +134,7 @@ export function QuickOpenDialog({
     return () => {
       cancelled = true;
     };
-  }, [isDesktop, open, projectRoot]);
+  }, [open, projectRoot]);
 
   const results = useMemo(() => {
     const scored = files

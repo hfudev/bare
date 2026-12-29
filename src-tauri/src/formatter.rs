@@ -1,9 +1,8 @@
-//! User settings loader, whitespace hygiene, and 3-tier format-on-save pipeline.
+//! User settings loader, whitespace hygiene, and 2-tier format-on-save pipeline.
 //!
 //! Strict precedence:
 //! 1. User config override (`~/.config/bare/settings.json` `formatters`).
 //! 2. Installed declarative `Formatter` plugin (`~/.config/bare/plugins/`).
-//! 3. LSP `textDocument/formatting` fallback.
 
 use std::collections::BTreeMap;
 use std::env;
@@ -17,7 +16,6 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 
-use crate::lsp::{DocContext, LspManager};
 use crate::plugins::{FormatterPlugin, PluginRegistry};
 
 const DEFAULT_TIMEOUT_MS: u64 = 5_000;
@@ -391,7 +389,6 @@ async fn format_document_with_context(
     settings: &EditorSettings,
     initial_warning: Option<String>,
     registry: &PluginRegistry,
-    lsp: Option<&LspManager>,
     req: FormatRequest<'_>,
 ) -> FormatResult {
     let hygiened = apply_whitespace_hygiene(
@@ -404,7 +401,7 @@ async fn format_document_with_context(
         return hygiened_result(req.version, &req.content, hygiened, initial_warning);
     }
 
-    // Tier 1: user config override (`settings.json`). Never falls through to Tier 2/3.
+    // Tier 1: user config override (`settings.json`). Never falls through to Tier 2.
     if let Some(cfg) = find_user_formatter(settings, req.language, req.path) {
         return match run_cli_pass(
             &cfg.command,
@@ -427,7 +424,7 @@ async fn format_document_with_context(
         };
     }
 
-    // Tier 2: installed declarative `Formatter` plugin. Never falls through to LSP.
+    // Tier 2: installed declarative `Formatter` plugin.
     if let Some(plugin) = registry.find_formatter(req.language, req.path) {
         return match run_plugin_formatter(
             plugin,
@@ -449,36 +446,12 @@ async fn format_document_with_context(
         };
     }
 
-    // Tier 3: LSP `textDocument/formatting` fallback.
-    if let Some(lsp_manager) = lsp
-        && let Some(lsp_plugin) = registry.find_lsp(req.language, req.path)
-    {
-        let doc = DocContext {
-            path: req.path,
-            language: req.language,
-            content: &hygiened,
-            project_root: req.project_root,
-        };
-        return match lsp_manager.format_document(lsp_plugin, &doc).await {
-            Ok(Some(formatted)) => formatted_result(
-                req.version,
-                &req.content,
-                formatted,
-                format!("lsp:{}", lsp_plugin.id),
-                initial_warning,
-            ),
-            Ok(None) => hygiened_result(req.version, &req.content, hygiened, initial_warning),
-            Err(err) => hygiened_result(req.version, &req.content, hygiened, Some(err)),
-        };
-    }
-
     hygiened_result(req.version, &req.content, hygiened, initial_warning)
 }
 
-/// Formats a document using the strict 3-tier precedence (user config > plugin > LSP fallback).
+/// Formats a document using the 2-tier precedence (user config > external CLI plugin).
 pub async fn format_document(
     registry: &PluginRegistry,
-    lsp: Option<&LspManager>,
     path: &str,
     language: &str,
     content: String,
@@ -490,7 +463,6 @@ pub async fn format_document(
         &settings,
         warning,
         registry,
-        lsp,
         FormatRequest {
             path,
             language,
@@ -505,7 +477,6 @@ pub async fn format_document(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::plugins::LspPlugin;
 
     #[test]
     fn applies_whitespace_hygiene_and_preserves_crlf() {
@@ -545,7 +516,6 @@ mod tests {
             &settings,
             None,
             &PluginRegistry::default(),
-            None,
             FormatRequest {
                 path: "/tmp/sample.txt",
                 language: "text",
@@ -579,7 +549,6 @@ mod tests {
             &settings,
             None,
             &PluginRegistry::default(),
-            None,
             FormatRequest {
                 path: "/tmp/test.slow",
                 language: "slow",
@@ -602,7 +571,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn enforces_three_tier_precedence_and_fix_args() {
+    async fn enforces_two_tier_precedence_and_fix_args() {
         let plugin = FormatterPlugin {
             id: "py-plugin".into(),
             languages: vec!["python".into()],
@@ -614,52 +583,7 @@ mod tests {
             source_path: String::new(),
         };
 
-        let mock_lsp_script = r#"
-import json, sys
-def send(o):
-    b = json.dumps(o).encode()
-    sys.stdout.buffer.write(f"Content-Length: {len(b)}\r\n\r\n".encode() + b)
-    sys.stdout.buffer.flush()
-def read():
-    h = {}
-    while True:
-        l = sys.stdin.buffer.readline()
-        if not l: return None
-        s = l.decode().strip()
-        if not s: break
-        k, v = s.split(":", 1)
-        h[k.lower()] = v.strip()
-    return json.loads(sys.stdin.buffer.read(int(h["content-length"])).decode())
-while True:
-    m = read()
-    if not m: break
-    mt = m.get("method")
-    if mt == "initialize":
-        send({"jsonrpc":"2.0","id":m["id"],"result":{"capabilities":{"documentFormattingProvider":True}}})
-    elif mt == "textDocument/formatting":
-        send({"jsonrpc":"2.0","id":m["id"],"result":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":3}},"newText":"LSP"}]})
-    elif mt == "shutdown":
-        send({"jsonrpc":"2.0","id":m["id"],"result":None})
-    elif mt == "exit":
-        break
-"#;
-        let lsp_plugin = LspPlugin {
-            id: "py-lsp".into(),
-            name: "Py LSP".into(),
-            languages: vec!["python".into()],
-            extensions: vec!["py".into()],
-            command: "python3".into(),
-            args: vec!["-u".into(), "-c".into(), mock_lsp_script.into()],
-            initialization_options: None,
-            root_markers: vec![],
-            env: BTreeMap::new(),
-            venv_dirs: vec![],
-            source_path: String::new(),
-        };
-
-        let lsp = LspManager::new(None);
-
-        // Tier 1 beats Tier 2 & Tier 3.
+        // Tier 1 beats Tier 2.
         let mut user_settings = EditorSettings::default();
         user_settings.formatters.insert(
             "python".into(),
@@ -670,15 +594,13 @@ while True:
             },
         );
         let full_registry = PluginRegistry {
-            formatter_plugins: vec![plugin.clone()],
-            lsp_plugins: vec![lsp_plugin.clone()],
+            formatter_plugins: vec![plugin],
             ..PluginRegistry::default()
         };
         let t1 = format_document_with_context(
             &user_settings,
             None,
             &full_registry,
-            Some(&lsp),
             FormatRequest {
                 path: "/tmp/a.py",
                 language: "python",
@@ -691,7 +613,7 @@ while True:
         assert_eq!(t1.formatter_used.as_deref(), Some("/bin/sh"));
         assert_eq!(t1.content, "bad [user]\n");
 
-        // Tier 2 beats Tier 3 and executes `fix_args` when `fix_on_save` is enabled.
+        // Tier 2 executes `fix_args` when `fix_on_save` is enabled.
         let plugin_settings = EditorSettings {
             fix_on_save: true,
             ..EditorSettings::default()
@@ -700,7 +622,6 @@ while True:
             &plugin_settings,
             None,
             &full_registry,
-            Some(&lsp),
             FormatRequest {
                 path: "/tmp/a.py",
                 language: "python",
@@ -713,28 +634,21 @@ while True:
         assert_eq!(t2.formatter_used.as_deref(), Some("plugin:py-plugin"));
         assert_eq!(t2.content, "good [fmt]\n");
 
-        // Tier 3 (LSP fallback) runs only when neither Tier 1 nor Tier 2 matches.
-        let lsp_only_registry = PluginRegistry {
-            lsp_plugins: vec![lsp_plugin],
-            ..PluginRegistry::default()
-        };
+        // With no matching formatter, only whitespace hygiene runs.
         let t3 = format_document_with_context(
             &EditorSettings::default(),
             None,
-            &lsp_only_registry,
-            Some(&lsp),
+            &PluginRegistry::default(),
             FormatRequest {
                 path: "/tmp/a.py",
                 language: "python",
-                content: "bad".into(),
+                content: "bad  ".into(),
                 project_root: Some("/tmp"),
                 version: 3,
             },
         )
         .await;
-        assert_eq!(t3.formatter_used.as_deref(), Some("lsp:py-lsp"));
-        assert_eq!(t3.content, "LSP\n");
-
-        lsp.shutdown_all().await;
+        assert!(t3.formatter_used.is_none());
+        assert_eq!(t3.content, "bad\n");
     }
 }

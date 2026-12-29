@@ -6,7 +6,7 @@ mod plugins;
 mod workspace;
 
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use bare_protocol::frame::{read_frame_async, write_frame_async};
 use bare_protocol::{
@@ -15,14 +15,12 @@ use bare_protocol::{
 };
 use interprocess::local_socket::tokio::Stream as TokioStream;
 use interprocess::local_socket::traits::tokio::Stream as _;
-use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
 use tauri_plugin_dialog::DialogExt;
 use tokio::io::BufReader;
 use tokio::sync::oneshot;
 
 const TERMINAL_SNAPSHOT_EVENT: &str = "bare://terminal-snapshot";
-const LSP_DIAGNOSTICS_EVENT: &str = "bare://lsp-diagnostics";
 const OPEN_TARGET_EVENT: &str = "bare://open-target";
 
 struct PluginState(Mutex<plugins::PluginRegistry>);
@@ -56,13 +54,6 @@ where
     tauri::async_runtime::spawn_blocking(task)
         .await
         .map_err(|err| format!("{label} worker failed: {err}"))?
-}
-
-/// Latency measurement returned to the frontend by [`ping_server`].
-#[derive(Debug, Clone, Serialize)]
-pub struct PingResponse {
-    pub ok: bool,
-    pub latency_ms: f64,
 }
 
 /// Holds the single active `SubscribeTerminal` background task so switching tabs or projects
@@ -104,21 +95,6 @@ where
 #[tauri::command]
 async fn ensure_server() -> Result<ServerStatus, String> {
     run_blocking(|endpoint| client::ensure_server(&endpoint).map_err(|err| err.to_string())).await
-}
-
-/// Measures a live `Ping`/`Pong` round trip against `bare-server`.
-#[tauri::command]
-async fn ping_server() -> Result<PingResponse, String> {
-    run_blocking(|endpoint| {
-        client::ensure_server(&endpoint).map_err(|err| err.to_string())?;
-        let started = Instant::now();
-        client::ping(&endpoint).map_err(|err| err.to_string())?;
-        Ok(PingResponse {
-            ok: true,
-            latency_ms: started.elapsed().as_secs_f64() * 1000.0,
-        })
-    })
-    .await
 }
 
 #[tauri::command]
@@ -506,54 +482,6 @@ async fn lsp_did_close(
 
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
-async fn lsp_hover(
-    plugin_state: State<'_, PluginState>,
-    lsp_state: State<'_, Arc<lsp::LspManager>>,
-    path: String,
-    language: String,
-    content: String,
-    line: u32,
-    col: u32,
-    project_root: Option<String>,
-) -> Result<Option<lsp::LspHover>, String> {
-    let Some(plugin) = plugin_state.find_lsp(&language, &path) else {
-        return Ok(None);
-    };
-    let doc = lsp::DocContext {
-        path: &path,
-        language: &language,
-        content: &content,
-        project_root: project_root.as_deref(),
-    };
-    lsp_state.hover(&plugin, &doc, line, col).await
-}
-
-#[tauri::command]
-#[allow(clippy::too_many_arguments)]
-async fn lsp_completion(
-    plugin_state: State<'_, PluginState>,
-    lsp_state: State<'_, Arc<lsp::LspManager>>,
-    path: String,
-    language: String,
-    content: String,
-    line: u32,
-    col: u32,
-    project_root: Option<String>,
-) -> Result<Vec<lsp::LspCompletionItem>, String> {
-    let Some(plugin) = plugin_state.find_lsp(&language, &path) else {
-        return Ok(Vec::new());
-    };
-    let doc = lsp::DocContext {
-        path: &path,
-        language: &language,
-        content: &content,
-        project_root: project_root.as_deref(),
-    };
-    lsp_state.completion(&plugin, &doc, line, col).await
-}
-
-#[tauri::command]
-#[allow(clippy::too_many_arguments)]
 async fn lsp_goto_definition(
     plugin_state: State<'_, PluginState>,
     lsp_state: State<'_, Arc<lsp::LspManager>>,
@@ -577,9 +505,32 @@ async fn lsp_goto_definition(
 }
 
 #[tauri::command]
-async fn format_document(
+#[allow(clippy::too_many_arguments)]
+async fn lsp_call_hierarchy(
     plugin_state: State<'_, PluginState>,
     lsp_state: State<'_, Arc<lsp::LspManager>>,
+    path: String,
+    language: String,
+    content: String,
+    line: u32,
+    col: u32,
+    project_root: Option<String>,
+) -> Result<Option<lsp::LspCallHierarchy>, String> {
+    let Some(plugin) = plugin_state.find_lsp(&language, &path) else {
+        return Ok(None);
+    };
+    let doc = lsp::DocContext {
+        path: &path,
+        language: &language,
+        content: &content,
+        project_root: project_root.as_deref(),
+    };
+    lsp_state.call_hierarchy(&plugin, &doc, line, col).await
+}
+
+#[tauri::command]
+async fn format_document(
+    plugin_state: State<'_, PluginState>,
     path: String,
     language: String,
     content: String,
@@ -589,7 +540,6 @@ async fn format_document(
     let registry = plugin_state.snapshot();
     Ok(formatter::format_document(
         &registry,
-        Some(lsp_state.inner().as_ref()),
         &path,
         &language,
         content,
@@ -615,11 +565,7 @@ pub fn run() {
                     macos::handle_menu_event(handle, event.id().as_ref());
                 });
             }
-            let handle = app.handle().clone();
-            let sink: lsp::DiagnosticsSink = Arc::new(move |event| {
-                let _ = handle.emit(LSP_DIAGNOSTICS_EVENT, event);
-            });
-            app.manage(Arc::new(lsp::LspManager::new(Some(sink))));
+            app.manage(Arc::new(lsp::LspManager::new()));
 
             let handoff_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
@@ -628,7 +574,6 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            ping_server,
             ensure_server,
             list_projects,
             open_project,
@@ -657,9 +602,8 @@ pub fn run() {
             lsp_did_change,
             lsp_did_save,
             lsp_did_close,
-            lsp_hover,
-            lsp_completion,
             lsp_goto_definition,
+            lsp_call_hierarchy,
             format_document
         ])
         .build(tauri::generate_context!())

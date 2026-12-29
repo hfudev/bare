@@ -1,31 +1,16 @@
 import { useCallback, useEffect, useState } from "react";
 
-import {
-  type FileEntry,
-  listDirectory,
-  PREVIEW_FILES,
-} from "../lib/bareApi";
+import { type FileEntry, listDirectory } from "../lib/bareApi";
 
 interface FileTreeProps {
   projectRoot: string | null;
   activeFilePath: string | null;
-  isDesktop: boolean;
   onOpenFile: (absPath: string, relPath: string) => void;
-}
-
-function previewRootEntries(): FileEntry[] {
-  return PREVIEW_FILES.map((file) => ({
-    name: file.rel_path,
-    rel_path: file.rel_path,
-    abs_path: file.abs_path,
-    is_dir: false,
-  }));
 }
 
 export function FileTree({
   projectRoot,
   activeFilePath,
-  isDesktop,
   onOpenFile,
 }: FileTreeProps) {
   const [childrenByDir, setChildrenByDir] = useState<Record<string, FileEntry[]>>({});
@@ -47,10 +32,6 @@ export function FileTree({
     setError(null);
     if (!projectRoot) {
       setChildrenByDir({});
-      return;
-    }
-    if (!isDesktop) {
-      setChildrenByDir({ "": previewRootEntries() });
       return;
     }
 
@@ -77,10 +58,10 @@ export function FileTree({
     return () => {
       cancelled = true;
     };
-  }, [isDesktop, projectRoot]);
+  }, [projectRoot]);
 
   const handleRefresh = useCallback(async () => {
-    if (!projectRoot || !isDesktop) {
+    if (!projectRoot) {
       return;
     }
     setLoading(true);
@@ -102,7 +83,7 @@ export function FileTree({
     } finally {
       setLoading(false);
     }
-  }, [expanded, isDesktop, projectRoot]);
+  }, [expanded, projectRoot]);
 
   const toggleFolder = useCallback(
     (entry: FileEntry) => {
@@ -111,13 +92,13 @@ export function FileTree({
       }
       const nextOpen = !expanded[entry.rel_path];
       setExpanded((prev) => ({ ...prev, [entry.rel_path]: nextOpen }));
-      if (nextOpen && isDesktop && !childrenByDir[entry.rel_path]) {
+      if (nextOpen && !childrenByDir[entry.rel_path]) {
         void loadDir(projectRoot, entry.rel_path).catch((err) => {
           setError(err instanceof Error ? err.message : String(err));
         });
       }
     },
-    [childrenByDir, expanded, isDesktop, loadDir, projectRoot],
+    [childrenByDir, expanded, loadDir, projectRoot],
   );
 
   const renderNodes = (relDir: string, depth: number) => {
@@ -179,7 +160,7 @@ export function FileTree({
           type="button"
           className="mini-button"
           onClick={() => void handleRefresh()}
-          disabled={!isDesktop || loading}
+          disabled={loading}
           title="Refresh file tree"
         >
           Refresh

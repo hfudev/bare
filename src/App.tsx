@@ -7,48 +7,39 @@ import {
   type SidebarMode,
 } from "./components/ProjectSidebar";
 import { QuickOpenDialog } from "./components/QuickOpenDialog";
-import { type ConnectionState, StatusBar } from "./components/StatusBar";
 import { TerminalPanel } from "./components/TerminalPanel";
 import {
   basename,
   clearTerminal,
   closeProject,
-  createPreviewSnapshot,
   createTerminal,
   ensureServer,
   ensureSettingsFile,
   errorMessage,
   formatDocument,
   getEditorSettings,
-  inTauriRuntime,
   isMacPlatform,
   killTerminal,
-  listenLspDiagnostics,
   listenMenuActions,
   listenOpenTargets,
   listenTerminalSnapshots,
   listPlugins,
   listProjects,
   listTerminals,
+  type LspCallHierarchy,
   lspDidChange,
   lspDidClose,
   lspDidOpen,
   lspDidSave,
-  type LspDiagnostic,
   type LspLocation,
   openProject,
   pickProjectFolder,
-  pingServer,
   type PluginRegistrySnapshot,
-  PREVIEW_DOC,
-  PREVIEW_PROJECTS,
-  PREVIEW_TERMINALS,
   type ProjectInfo,
   readFileText,
   reloadPlugins,
   resizeTerminal,
   sendTerminalInput,
-  type ServerStatus,
   setActiveTerminal,
   setEditorTheme,
   statFileChange,
@@ -57,7 +48,6 @@ import {
   type TerminalSnapshot,
   writeFileText,
 } from "./lib/bareApi";
-import { findMatchingGrammar } from "./lib/grammars";
 import {
   type AppAction,
   dispatchFocusedCommand,
@@ -78,7 +68,6 @@ const EMPTY_EDITOR_STATE: ProjectEditorState = {
 };
 
 function useTauriSubscription<T>(
-  enabled: boolean,
   subscribe: (handler: (payload: T) => void) => Promise<() => void>,
   onPayload: (payload: T) => void,
   onCleanup?: () => void,
@@ -89,9 +78,6 @@ function useTauriSubscription<T>(
   onCleanupRef.current = onCleanup;
 
   useEffect(() => {
-    if (!enabled) {
-      return;
-    }
     let disposed = false;
     let unlisten: (() => void) | null = null;
 
@@ -112,7 +98,7 @@ function useTauriSubscription<T>(
       unlisten?.();
       onCleanupRef.current?.();
     };
-  }, [enabled, subscribe]);
+  }, [subscribe]);
 }
 
 function relativePathFrom(root: string | null, absPath: string): string {
@@ -128,30 +114,14 @@ function relativePathFrom(root: string | null, absPath: string): string {
 }
 
 export function App() {
-  const isDesktop = inTauriRuntime();
-  const [connection, setConnection] = useState<ConnectionState>(
-    isDesktop ? "connecting" : "browser",
-  );
-  const [status, setStatus] = useState<ServerStatus | null>(null);
-  const [lastPingMs, setLastPingMs] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const [projects, setProjects] = useState<ProjectInfo[]>(
-    isDesktop ? [] : PREVIEW_PROJECTS,
-  );
-  const [activeProjectId, setActiveProjectId] = useState<string | null>(
-    isDesktop ? null : PREVIEW_PROJECTS[0].id,
-  );
-  const [terminals, setTerminals] = useState<TerminalInfo[]>(
-    isDesktop ? [] : PREVIEW_TERMINALS,
-  );
-  const [activeTerminalId, setActiveTerminalId] = useState<string | null>(
-    isDesktop ? null : PREVIEW_TERMINALS[0].id,
-  );
-  const [snapshot, setSnapshot] = useState<TerminalSnapshot | null>(
-    isDesktop ? null : createPreviewSnapshot(),
-  );
+  const [projects, setProjects] = useState<ProjectInfo[]>([]);
+  const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
+  const [terminals, setTerminals] = useState<TerminalInfo[]>([]);
+  const [activeTerminalId, setActiveTerminalId] = useState<string | null>(null);
+  const [snapshot, setSnapshot] = useState<TerminalSnapshot | null>(null);
   const [scrollOffset, setScrollOffset] = useState(0);
   const [pathFormOpen, setPathFormOpen] = useState(false);
 
@@ -162,18 +132,17 @@ export function App() {
     Record<string, ProjectEditorState>
   >({});
   const [jumpTarget, setJumpTarget] = useState<JumpTarget | null>(null);
+  const [callHierarchy, setCallHierarchy] = useState<LspCallHierarchy | null>(
+    null,
+  );
   const [editorNotice, setEditorNotice] = useState<string | null>(null);
   const [plugins, setPlugins] = useState<PluginRegistrySnapshot>({
     themes: [],
     lsp_plugins: [],
     formatter_plugins: [],
-    grammars: [],
     warnings: [],
   });
   const [selectedThemeId, setSelectedThemeId] = useState<string | null>(null);
-  const [diagnosticsByPath, setDiagnosticsByPath] = useState<
-    Record<string, LspDiagnostic[]>
-  >({});
 
   const selectionVersionRef = useRef(0);
   const activeTerminalIdRef = useRef<string | null>(activeTerminalId);
@@ -247,14 +216,12 @@ export function App() {
     [updateProjectEditor],
   );
 
-  const refreshStatusAndProjects = useCallback(async () => {
-    const [nextStatus, nextProjects] = await Promise.all([
+  const refreshProjects = useCallback(async () => {
+    const [, nextProjects] = await Promise.all([
       ensureServer(),
       listProjects(),
     ]);
-    setStatus(nextStatus);
     setProjects(nextProjects);
-    setConnection("connected");
     return nextProjects;
   }, []);
 
@@ -265,15 +232,12 @@ export function App() {
       if (!terminalId) {
         setSnapshot(null);
       }
-      if (!isDesktop) {
-        return;
-      }
       if (projectId && terminalId) {
         void setActiveTerminal(projectId, terminalId).catch(() => {});
       }
       await subscribeTerminal(terminalId, offset);
     },
-    [isDesktop],
+    [],
   );
 
   const loadProjectTerminals = useCallback(
@@ -305,7 +269,6 @@ export function App() {
 
   // Subscribe once to Tauri snapshot events and keep metadata aligned with the active terminal.
   useTauriSubscription(
-    isDesktop,
     listenTerminalSnapshots,
     (next) => {
       if (next.terminal_id !== activeTerminalIdRef.current) {
@@ -333,26 +296,16 @@ export function App() {
     },
   );
 
-  // Subscribe once to LSP diagnostics emitted by `bare-desktop`.
-  useTauriSubscription(isDesktop, listenLspDiagnostics, (event) => {
-    setDiagnosticsByPath((prev) => ({
-      ...prev,
-      [event.path]: event.diagnostics,
-    }));
-  });
-
   // Initial bootstrap: ensure daemon is running, load declarative plugins/theme, restore shells.
   const bootstrap = useCallback(async () => {
     setBusy(true);
     setError(null);
     try {
-      const [nextStatus, loadedPlugins, settings] = await Promise.all([
+      const [, loadedPlugins, settings] = await Promise.all([
         ensureServer(),
         listPlugins(),
         getEditorSettings(),
       ]);
-      setStatus(nextStatus);
-      setConnection("connected");
       setPlugins(loadedPlugins);
 
       const themeId = settings.theme ?? null;
@@ -366,7 +319,6 @@ export function App() {
       const first = nextProjects[0] ?? null;
       await loadProjectTerminals(first);
     } catch (err) {
-      setConnection("disconnected");
       setError(errorMessage(err));
     } finally {
       setBusy(false);
@@ -374,11 +326,8 @@ export function App() {
   }, [loadProjectTerminals]);
 
   useEffect(() => {
-    if (!isDesktop) {
-      return;
-    }
     void bootstrap();
-  }, [bootstrap, isDesktop]);
+  }, [bootstrap]);
 
   const handleOpenFile = useCallback(
     async (
@@ -410,15 +359,7 @@ export function App() {
 
       setError(null);
       try {
-        const read = isDesktop
-          ? await readFileText(absPath)
-          : {
-              path: absPath,
-              content: PREVIEW_DOC,
-              mtime_ms: null,
-              content_hash: "preview",
-              byte_len: PREVIEW_DOC.length,
-            };
+        const read = await readFileText(absPath);
 
         const tab: EditorTab = {
           path: read.path,
@@ -450,19 +391,17 @@ export function App() {
           jumpNonceRef.current += 1;
           setJumpTarget({ ...jump, nonce: jumpNonceRef.current });
         }
-        if (isDesktop) {
-          void lspDidOpen(
-            tab.path,
-            tab.language,
-            tab.content,
-            project?.root_path ?? null,
-          ).catch(() => {});
-        }
+        void lspDidOpen(
+          tab.path,
+          tab.language,
+          tab.content,
+          project?.root_path ?? null,
+        ).catch(() => {});
       } catch (err) {
         setError(errorMessage(err));
       }
     },
-    [isDesktop, updateProjectEditor],
+    [updateProjectEditor],
   );
 
   const handleSelectTab = useCallback(
@@ -490,9 +429,7 @@ export function App() {
         window.clearTimeout(pendingTimer);
         lspChangeTimersRef.current.delete(path);
       }
-      if (isDesktop) {
-        void lspDidClose(path).catch(() => {});
-      }
+      void lspDidClose(path).catch(() => {});
       updateProjectEditor(projectId, (state) => {
         const idx = state.tabs.findIndex((tab) => tab.path === path);
         if (idx < 0) {
@@ -506,7 +443,7 @@ export function App() {
         return { tabs: remaining, activePath: nextActive };
       });
     },
-    [isDesktop, updateProjectEditor],
+    [updateProjectEditor],
   );
 
   const handleChangeTabContent = useCallback(
@@ -524,7 +461,7 @@ export function App() {
         version: item.version + 1,
         dirty: nextContent !== item.savedContent,
       }));
-      if (isDesktop && tab) {
+      if (tab) {
         const prev = lspChangeTimersRef.current.get(path);
         if (prev !== undefined) {
           window.clearTimeout(prev);
@@ -543,13 +480,13 @@ export function App() {
         lspChangeTimersRef.current.set(path, timer);
       }
     },
-    [isDesktop, updateTab],
+    [updateTab],
   );
 
   const handleSaveTab = useCallback(
     async (path: string) => {
       const projectId = activeProjectIdRef.current;
-      if (!isDesktop || !projectId) {
+      if (!projectId) {
         return;
       }
       const initial = (editorByProjectRef.current[projectId] ?? EMPTY_EDITOR_STATE)
@@ -630,13 +567,13 @@ export function App() {
         savingPathsRef.current.delete(path);
       }
     },
-    [isDesktop, showNotice, updateTab],
+    [showNotice, updateTab],
   );
 
   const handleReloadTab = useCallback(
     async (path: string) => {
       const projectId = activeProjectIdRef.current;
-      if (!isDesktop || !projectId) {
+      if (!projectId) {
         return;
       }
       try {
@@ -657,7 +594,7 @@ export function App() {
         setError(errorMessage(err));
       }
     },
-    [isDesktop, showNotice, updateTab],
+    [showNotice, updateTab],
   );
 
   const handleKeepMine = useCallback(
@@ -676,16 +613,13 @@ export function App() {
   );
 
   const handleOpenSettings = useCallback(async () => {
-    if (!isDesktop) {
-      return;
-    }
     try {
       const settingsPath = await ensureSettingsFile();
       await handleOpenFile(settingsPath, "settings.json");
     } catch (err) {
       setError(errorMessage(err));
     }
-  }, [handleOpenFile, isDesktop]);
+  }, [handleOpenFile]);
 
   const handleSelectTheme = useCallback(
     async (themeId: string | null) => {
@@ -693,22 +627,17 @@ export function App() {
       const matched =
         (themeId && plugins.themes.find((t) => t.id === themeId)) || null;
       applyThemePlugin(matched);
-      if (isDesktop) {
-        try {
-          await setEditorTheme(themeId);
-          showNotice(matched ? `Theme: ${matched.name}` : "Theme: System");
-        } catch (err) {
-          setError(errorMessage(err));
-        }
+      try {
+        await setEditorTheme(themeId);
+        showNotice(matched ? `Theme: ${matched.name}` : "Theme: System");
+      } catch (err) {
+        setError(errorMessage(err));
       }
     },
-    [isDesktop, plugins.themes, showNotice],
+    [plugins.themes, showNotice],
   );
 
   const handleReloadPlugins = useCallback(async () => {
-    if (!isDesktop) {
-      return;
-    }
     try {
       const reloaded = await reloadPlugins();
       setPlugins(reloaded);
@@ -727,7 +656,7 @@ export function App() {
     } catch (err) {
       setError(errorMessage(err));
     }
-  }, [isDesktop, selectedThemeId, showNotice]);
+  }, [selectedThemeId, showNotice]);
 
   const handleGotoLocation = useCallback(
     (location: LspLocation) => {
@@ -739,9 +668,21 @@ export function App() {
     [handleOpenFile],
   );
 
+  const handleCallHierarchy = useCallback(
+    (result: LspCallHierarchy | null, notice?: string) => {
+      if (result) {
+        setCallHierarchy(result);
+      } else if (notice) {
+        setCallHierarchy(null);
+        showNotice(notice);
+      }
+    },
+    [showNotice],
+  );
+
   // Poll open tabs in the active project and on window focus to sync external disk edits.
   useEffect(() => {
-    if (!isDesktop || !activeProjectId) {
+    if (!activeProjectId) {
       return;
     }
 
@@ -822,13 +763,10 @@ export function App() {
       window.removeEventListener("focus", onFocus);
       window.clearInterval(timer);
     };
-  }, [activeProjectId, isDesktop, showNotice, updateTab]);
+  }, [activeProjectId, showNotice, updateTab]);
 
   const handleOpenPath = useCallback(
     async (rawPath: string) => {
-      if (!isDesktop) {
-        return;
-      }
       setBusy(true);
       setError(null);
       try {
@@ -846,7 +784,7 @@ export function App() {
           targetId = created.id;
         }
 
-        await refreshStatusAndProjects();
+        await refreshProjects();
         setActiveProjectId(opened.id);
         activeProjectIdRef.current = opened.id;
         setTerminals(nextTerminals);
@@ -857,14 +795,10 @@ export function App() {
         setBusy(false);
       }
     },
-    [activateTerminal, isDesktop, refreshStatusAndProjects],
+    [activateTerminal, refreshProjects],
   );
 
   const handleOpenPicker = useCallback(async () => {
-    if (!isDesktop) {
-      setPathFormOpen(true);
-      return;
-    }
     try {
       const selected = await pickProjectFolder();
       if (selected) {
@@ -873,7 +807,7 @@ export function App() {
     } catch (err) {
       setError(errorMessage(err));
     }
-  }, [handleOpenPath, isDesktop]);
+  }, [handleOpenPath]);
 
   const handleSelectProject = useCallback(
     async (projectId: string) => {
@@ -882,6 +816,7 @@ export function App() {
         return;
       }
       setError(null);
+      setCallHierarchy(null);
       try {
         await loadProjectTerminals(project);
       } catch (err) {
@@ -893,26 +828,24 @@ export function App() {
 
   const handleCloseProject = useCallback(
     async (projectId: string) => {
-      if (!isDesktop) {
-        return;
-      }
       setBusy(true);
       setError(null);
       try {
         await closeProject(projectId, true);
-        if (isDesktop) {
-          const closingTabs =
-            editorByProjectRef.current[projectId]?.tabs ?? [];
-          for (const tab of closingTabs) {
-            void lspDidClose(tab.path).catch(() => {});
-          }
+        const closingTabs =
+          editorByProjectRef.current[projectId]?.tabs ?? [];
+        for (const tab of closingTabs) {
+          void lspDidClose(tab.path).catch(() => {});
         }
         setEditorByProject((prev) => {
           const next = { ...prev };
           delete next[projectId];
           return next;
         });
-        const nextProjects = await refreshStatusAndProjects();
+        if (projectId === activeProjectId) {
+          setCallHierarchy(null);
+        }
+        const nextProjects = await refreshProjects();
         if (projectId === activeProjectId) {
           await loadProjectTerminals(nextProjects[0] ?? null);
         }
@@ -922,11 +855,11 @@ export function App() {
         setBusy(false);
       }
     },
-    [activeProjectId, isDesktop, loadProjectTerminals, refreshStatusAndProjects],
+    [activeProjectId, loadProjectTerminals, refreshProjects],
   );
 
   const handleCreateTerminal = useCallback(async () => {
-    if (!isDesktop || !activeProjectId) {
+    if (!activeProjectId) {
       return;
     }
     setError(null);
@@ -934,15 +867,15 @@ export function App() {
       const created = await createTerminal(activeProjectId, 80, 24);
       setTerminals((prev) => [...prev, created]);
       await activateTerminal(activeProjectId, created.id, 0);
-      await refreshStatusAndProjects();
+      await refreshProjects();
     } catch (err) {
       setError(errorMessage(err));
     }
-  }, [activeProjectId, activateTerminal, isDesktop, refreshStatusAndProjects]);
+  }, [activeProjectId, activateTerminal, refreshProjects]);
 
   const handleKillTerminal = useCallback(
     async (terminalId: string) => {
-      if (!isDesktop || !activeProjectId) {
+      if (!activeProjectId) {
         return;
       }
       setError(null);
@@ -953,18 +886,12 @@ export function App() {
         if (activeTerminalId === terminalId) {
           await activateTerminal(activeProjectId, remaining[0]?.id ?? null, 0);
         }
-        await refreshStatusAndProjects();
+        await refreshProjects();
       } catch (err) {
         setError(errorMessage(err));
       }
     },
-    [
-      activeProjectId,
-      activeTerminalId,
-      activateTerminal,
-      isDesktop,
-      refreshStatusAndProjects,
-    ],
+    [activeProjectId, activeTerminalId, activateTerminal, refreshProjects],
   );
 
   const handleSelectTerminal = useCallback(
@@ -981,7 +908,7 @@ export function App() {
 
   const handleTerminalInput = useCallback(
     (data: string) => {
-      if (!isDesktop || !activeTerminalId || !data) {
+      if (!activeTerminalId || !data) {
         return;
       }
       const queue = inputQueueRef.current;
@@ -1014,32 +941,32 @@ export function App() {
 
       void drain();
     },
-    [activeTerminalId, isDesktop],
+    [activeTerminalId],
   );
 
   const handleTerminalResize = useCallback(
     (cols: number, rows: number) => {
-      if (!isDesktop || !activeTerminalId) {
+      if (!activeTerminalId) {
         return;
       }
       void resizeTerminal(activeTerminalId, cols, rows).catch(() => {});
     },
-    [activeTerminalId, isDesktop],
+    [activeTerminalId],
   );
 
   const handleScrollChange = useCallback(
     (offset: number) => {
       setScrollOffset(offset);
-      if (!isDesktop || !activeTerminalId) {
+      if (!activeTerminalId) {
         return;
       }
       void subscribeTerminal(activeTerminalId, offset).catch(() => {});
     },
-    [activeTerminalId, isDesktop],
+    [activeTerminalId],
   );
 
   const handleClearTerminal = useCallback(() => {
-    if (!isDesktop || !activeTerminalId) {
+    if (!activeTerminalId) {
       return;
     }
     const id = activeTerminalId;
@@ -1049,80 +976,17 @@ export function App() {
       // Fallback for an older running bare-server without Request::ClearTerminal.
       handleTerminalInput("\x0c");
     });
-  }, [activeTerminalId, handleTerminalInput, isDesktop]);
-
-  const handlePing = useCallback(async () => {
-    setBusy(true);
-    setError(null);
-    try {
-      const result = await pingServer();
-      setLastPingMs(result.latency_ms);
-      await refreshStatusAndProjects();
-    } catch (err) {
-      setConnection("disconnected");
-      setError(errorMessage(err));
-    } finally {
-      setBusy(false);
-    }
-  }, [refreshStatusAndProjects]);
-
-  const handleRefresh = useCallback(async () => {
-    setBusy(true);
-    setError(null);
-    try {
-      const nextProjects = await refreshStatusAndProjects();
-      const target =
-        nextProjects.find((p) => p.id === activeProjectId) ??
-        nextProjects[0] ??
-        null;
-      if (target) {
-        const list = await listTerminals(target.id);
-        setActiveProjectId(target.id);
-        setTerminals(list);
-        const preferred =
-          (activeTerminalId && list.find((t) => t.id === activeTerminalId)?.id) ??
-          (target.active_terminal_id &&
-            list.find((t) => t.id === target.active_terminal_id)?.id) ??
-          list[0]?.id ??
-          null;
-        await activateTerminal(target.id, preferred, scrollOffset);
-      } else {
-        await loadProjectTerminals(null);
-      }
-    } catch (err) {
-      setConnection("disconnected");
-      setError(errorMessage(err));
-    } finally {
-      setBusy(false);
-    }
-  }, [
-    activeProjectId,
-    activeTerminalId,
-    activateTerminal,
-    loadProjectTerminals,
-    refreshStatusAndProjects,
-    scrollOffset,
-  ]);
+  }, [activeTerminalId, handleTerminalInput]);
 
   const activeProject =
     projects.find((project) => project.id === activeProjectId) ?? null;
   const activeEditorState = activeProjectId
     ? (editorByProject[activeProjectId] ?? EMPTY_EDITOR_STATE)
     : EMPTY_EDITOR_STATE;
-  const activeTab =
-    activeEditorState.tabs.find(
-      (tab) => tab.path === activeEditorState.activePath,
-    ) ?? null;
   const activeTheme =
     (selectedThemeId &&
       plugins.themes.find((t) => t.id === selectedThemeId)) ||
     null;
-  const activeGrammar = activeTab
-    ? findMatchingGrammar(plugins.grammars, activeTab.language, activeTab.path)
-    : null;
-  const activeDiagnostics = activeTab
-    ? (diagnosticsByPath[activeTab.path] ?? [])
-    : [];
 
   const getActiveTabPath = useCallback(() => {
     const pid = activeProjectIdRef.current;
@@ -1206,7 +1070,7 @@ export function App() {
   );
 
   // Listen for single-instance CLI handoffs (`bare .`, `bare file:line:col`) via `bare-server`.
-  useTauriSubscription(isDesktop, listenOpenTargets, (target) => {
+  useTauriSubscription(listenOpenTargets, (target) => {
     void (async () => {
       await handleOpenPath(target.project_root);
       if (target.file_path) {
@@ -1219,7 +1083,7 @@ export function App() {
   });
 
   // Listen for native macOS menu bar commands.
-  useTauriSubscription(isDesktop, listenMenuActions, (action) => {
+  useTauriSubscription(listenMenuActions, (action) => {
     runAppAction(action as AppAction);
   });
 
@@ -1247,10 +1111,17 @@ export function App() {
 
   return (
     <div className="app-shell">
-      {!isDesktop ? (
-        <div className="preview-banner" role="note">
-          Opened outside Tauri — live <code>bare-server</code> IPC controls,
-          filesystem I/O, and persistent PTY terminals run in the desktop shell.
+      {error ? (
+        <div className="error-banner" role="alert">
+          <span>{error}</span>
+          <button
+            type="button"
+            className="editor-tab-close"
+            aria-label="Dismiss error"
+            onClick={() => setError(null)}
+          >
+            ×
+          </button>
         </div>
       ) : null}
 
@@ -1263,7 +1134,6 @@ export function App() {
           sidebarMode={sidebarMode}
           searchFocusSeq={searchFocusSeq}
           pathFormOpen={pathFormOpen}
-          isDesktop={isDesktop}
           busy={busy}
           onSelectProject={(id) => void handleSelectProject(id)}
           onOpenPicker={() => void handleOpenPicker()}
@@ -1291,11 +1161,9 @@ export function App() {
             themes={plugins.themes}
             selectedThemeId={selectedThemeId}
             activeTheme={activeTheme}
-            grammarPlugin={activeGrammar}
-            diagnostics={activeDiagnostics}
+            callHierarchy={callHierarchy}
             jumpTarget={jumpTarget}
             notice={editorNotice}
-            isDesktop={isDesktop}
             onSelectTab={handleSelectTab}
             onCloseTab={handleCloseTab}
             onChangeContent={handleChangeTabContent}
@@ -1307,6 +1175,8 @@ export function App() {
             onSelectTheme={(id) => void handleSelectTheme(id)}
             onReloadPlugins={() => void handleReloadPlugins()}
             onGotoLocation={handleGotoLocation}
+            onCallHierarchy={handleCallHierarchy}
+            onCloseCallHierarchy={() => setCallHierarchy(null)}
           />
 
           <TerminalPanel
@@ -1315,7 +1185,6 @@ export function App() {
             activeTerminalId={activeTerminalId}
             snapshot={snapshot}
             scrollOffset={scrollOffset}
-            isDesktop={isDesktop}
             onSelectTerminal={handleSelectTerminal}
             onCreateTerminal={() => void handleCreateTerminal()}
             onKillTerminal={(id) => void handleKillTerminal(id)}
@@ -1327,25 +1196,9 @@ export function App() {
         </div>
       </div>
 
-      <StatusBar
-        connection={connection}
-        status={status}
-        pluginCounts={{
-          themes: plugins.themes.length,
-          lsps: plugins.lsp_plugins.length,
-          formatters: plugins.formatter_plugins.length,
-        }}
-        lastPingMs={lastPingMs}
-        busy={busy}
-        error={error}
-        onPing={() => void handlePing()}
-        onRefresh={() => void handleRefresh()}
-      />
-
       <QuickOpenDialog
         open={quickOpenOpen}
         projectRoot={activeProject?.root_path ?? null}
-        isDesktop={isDesktop}
         onClose={() => setQuickOpenOpen(false)}
         onSelectFile={(absPath, relPath) => void handleOpenFile(absPath, relPath)}
       />

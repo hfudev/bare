@@ -8,7 +8,6 @@ import {
 
 interface ProjectSearchProps {
   projectRoot: string | null;
-  isDesktop: boolean;
   focusSeq: number;
   onOpenMatch: (
     absPath: string,
@@ -37,7 +36,6 @@ function renderHighlightedLine(match: SearchMatch) {
 
 export function ProjectSearch({
   projectRoot,
-  isDesktop,
   focusSeq,
   onOpenMatch,
 }: ProjectSearchProps) {
@@ -55,7 +53,7 @@ export function ProjectSearch({
   }, [focusSeq]);
 
   useEffect(() => {
-    if (!projectRoot || !isDesktop || !query.trim()) {
+    if (!projectRoot || !query.trim()) {
       setResponse(null);
       setSearching(false);
       setError(null);
@@ -87,7 +85,7 @@ export function ProjectSearch({
     return () => {
       window.clearTimeout(timer);
     };
-  }, [caseSensitive, isDesktop, projectRoot, query]);
+  }, [caseSensitive, projectRoot, query]);
 
   const grouped = useMemo(() => {
     const map = new Map<string, SearchMatch[]>();
@@ -119,7 +117,6 @@ export function ProjectSearch({
           placeholder="Search files…"
           value={query}
           onChange={(event) => setQuery(event.target.value)}
-          disabled={!isDesktop}
         />
         <button
           type="button"
@@ -131,17 +128,10 @@ export function ProjectSearch({
           onClick={() => setCaseSensitive((prev) => !prev)}
           title="Match case"
           aria-pressed={caseSensitive}
-          disabled={!isDesktop}
         >
           Aa
         </button>
       </div>
-
-      {!isDesktop ? (
-        <div className="explorer-empty">
-          Project search runs inside the Tauri desktop app.
-        </div>
-      ) : null}
 
       {error ? <p className="explorer-error">{error}</p> : null}
 

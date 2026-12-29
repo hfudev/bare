@@ -14,7 +14,6 @@ interface ProjectSidebarProps {
   sidebarMode: SidebarMode;
   searchFocusSeq: number;
   pathFormOpen: boolean;
-  isDesktop: boolean;
   busy: boolean;
   onSelectProject: (projectId: string) => void;
   onOpenPicker: () => void;
@@ -39,7 +38,6 @@ export function ProjectSidebar({
   sidebarMode,
   searchFocusSeq,
   pathFormOpen,
-  isDesktop,
   busy,
   onSelectProject,
   onOpenPicker,
@@ -84,16 +82,16 @@ export function ProjectSidebar({
               className="mini-button"
               onClick={() => onTogglePathForm(!pathFormOpen)}
               title="Enter a project directory path directly"
-              disabled={!isDesktop || busy}
+              disabled={busy}
             >
               Path
             </button>
             <button
               type="button"
               className="mini-button mini-button--accent"
-              onClick={isDesktop ? onOpenPicker : () => onTogglePathForm(!pathFormOpen)}
+              onClick={onOpenPicker}
               title="Open project folder"
-              disabled={!isDesktop || busy}
+              disabled={busy}
             >
               + Open
             </button>
@@ -192,7 +190,7 @@ export function ProjectSidebar({
                       event.stopPropagation();
                       onCloseProject(project.id);
                     }}
-                    disabled={!isDesktop || busy}
+                    disabled={busy}
                   >
                     ×
                   </button>
@@ -239,13 +237,11 @@ export function ProjectSidebar({
             <FileTree
               projectRoot={activeProjectRoot}
               activeFilePath={activeFilePath}
-              isDesktop={isDesktop}
               onOpenFile={onOpenFile}
             />
           ) : (
             <ProjectSearch
               projectRoot={activeProjectRoot}
-              isDesktop={isDesktop}
               focusSeq={searchFocusSeq}
               onOpenMatch={onOpenMatch}
             />

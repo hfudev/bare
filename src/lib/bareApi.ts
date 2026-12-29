@@ -1,8 +1,7 @@
-import { invoke, isTauri } from "@tauri-apps/api/core";
+import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
 export const TERMINAL_SNAPSHOT_EVENT = "bare://terminal-snapshot";
-export const LSP_DIAGNOSTICS_EVENT = "bare://lsp-diagnostics";
 export const OPEN_TARGET_EVENT = "bare://open-target";
 export const MENU_ACTION_EVENT = "bare://menu-action";
 
@@ -13,11 +12,6 @@ export interface ServerStatus {
   socket_path: string;
   project_count: number;
   terminal_count: number;
-}
-
-export interface PingResponse {
-  ok: boolean;
-  latency_ms: number;
 }
 
 export interface ProjectInfo {
@@ -81,10 +75,6 @@ export interface TerminalSnapshot {
   lines: TerminalLine[];
 }
 
-export function inTauriRuntime(): boolean {
-  return isTauri();
-}
-
 export function isMacPlatform(): boolean {
   return /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
 }
@@ -102,10 +92,6 @@ function subscribeTauriEvent<T>(
 
 export function ensureServer(): Promise<ServerStatus> {
   return invoke<ServerStatus>("ensure_server");
-}
-
-export function pingServer(): Promise<PingResponse> {
-  return invoke<PingResponse>("ping_server");
 }
 
 export function listProjects(): Promise<ProjectInfo[]> {
@@ -380,60 +366,31 @@ export interface FormatterPluginInfo {
   source_path: string;
 }
 
-export interface GrammarRule {
-  pattern: string;
-  scope: string;
-}
-
-export interface GrammarPlugin {
-  id: string;
-  languages: string[];
-  extensions: string[];
-  scope_name: string;
-  rules: GrammarRule[];
-}
-
 export interface PluginRegistrySnapshot {
   themes: ThemePlugin[];
   lsp_plugins: LspPluginInfo[];
   formatter_plugins: FormatterPluginInfo[];
-  grammars: GrammarPlugin[];
   warnings: string[];
-}
-
-export interface LspDiagnostic {
-  start_line: number;
-  start_col: number;
-  end_line: number;
-  end_col: number;
-  severity: number;
-  message: string;
-  source: string | null;
-  code: string | null;
-}
-
-export interface LspDiagnosticsEvent {
-  path: string;
-  uri: string;
-  diagnostics: LspDiagnostic[];
-}
-
-export interface LspHover {
-  contents: string;
-}
-
-export interface LspCompletionItem {
-  label: string;
-  detail: string | null;
-  documentation: string | null;
-  insert_text: string | null;
-  kind: number | null;
 }
 
 export interface LspLocation {
   path: string;
   line: number;
   col: number;
+}
+
+export interface LspCallItem {
+  name: string;
+  detail: string | null;
+  path: string;
+  line: number;
+  col: number;
+}
+
+export interface LspCallHierarchy {
+  symbol: LspCallItem;
+  callers: LspCallItem[];
+  callees: LspCallItem[];
 }
 
 export function listPlugins(): Promise<PluginRegistrySnapshot> {
@@ -474,42 +431,6 @@ export function lspDidClose(path: string): Promise<void> {
   return invoke<void>("lsp_did_close", { path });
 }
 
-export function lspHover(
-  path: string,
-  language: string,
-  content: string,
-  line: number,
-  col: number,
-  projectRoot: string | null,
-): Promise<LspHover | null> {
-  return invoke<LspHover | null>("lsp_hover", {
-    path,
-    language,
-    content,
-    line,
-    col,
-    projectRoot,
-  });
-}
-
-export function lspCompletion(
-  path: string,
-  language: string,
-  content: string,
-  line: number,
-  col: number,
-  projectRoot: string | null,
-): Promise<LspCompletionItem[]> {
-  return invoke<LspCompletionItem[]>("lsp_completion", {
-    path,
-    language,
-    content,
-    line,
-    col,
-    projectRoot,
-  });
-}
-
 export function lspGotoDefinition(
   path: string,
   language: string,
@@ -519,6 +440,24 @@ export function lspGotoDefinition(
   projectRoot: string | null,
 ): Promise<LspLocation | null> {
   return invoke<LspLocation | null>("lsp_goto_definition", {
+    path,
+    language,
+    content,
+    line,
+    col,
+    projectRoot,
+  });
+}
+
+export function lspCallHierarchy(
+  path: string,
+  language: string,
+  content: string,
+  line: number,
+  col: number,
+  projectRoot: string | null,
+): Promise<LspCallHierarchy | null> {
+  return invoke<LspCallHierarchy | null>("lsp_call_hierarchy", {
     path,
     language,
     content,
@@ -547,45 +486,6 @@ export function listenMenuActions(
   return subscribeTauriEvent(MENU_ACTION_EVENT, handler);
 }
 
-export function listenLspDiagnostics(
-  handler: (event: LspDiagnosticsEvent) => void,
-): Promise<() => void> {
-  return subscribeTauriEvent(LSP_DIAGNOSTICS_EVENT, handler);
-}
-
-export const PREVIEW_FILES: ProjectFile[] = [
-  {
-    name: "PRD.md",
-    rel_path: "PRD.md",
-    abs_path: "/Users/dev/code/bare/PRD.md",
-  },
-  {
-    name: "App.tsx",
-    rel_path: "src/App.tsx",
-    abs_path: "/Users/dev/code/bare/src/App.tsx",
-  },
-];
-
-export const PREVIEW_DOC = `// bare browser preview — open in Tauri for live filesystem I/O.
-export function greet(name: string): string {
-  return \`hello, \${name}\`;
-}
-`;
-
-export function formatUptime(ms: number): string {
-  const totalSeconds = Math.floor(ms / 1000);
-  const hours = Math.floor(totalSeconds / 3600);
-  const minutes = Math.floor((totalSeconds % 3600) / 60);
-  const seconds = totalSeconds % 60;
-  if (hours > 0) {
-    return `${hours}h ${minutes}m ${seconds}s`;
-  }
-  if (minutes > 0) {
-    return `${minutes}m ${seconds}s`;
-  }
-  return `${seconds}s`;
-}
-
 export function basename(path: string): string {
   const trimmed = path.replace(/[\\/]+$/, "");
   if (!trimmed) {
@@ -593,83 +493,4 @@ export function basename(path: string): string {
   }
   const parts = trimmed.split(/[\\/]/);
   return parts[parts.length - 1] || path;
-}
-
-// Static sample data so `pnpm dev` in a regular browser still renders the workspace cleanly.
-export const PREVIEW_PROJECTS: ProjectInfo[] = [
-  {
-    id: "preview-1",
-    name: "bare",
-    root_path: "/Users/dev/code/bare",
-    active_terminal_id: "preview-t1",
-    terminal_count: 1,
-  },
-];
-
-export const PREVIEW_TERMINALS: TerminalInfo[] = [
-  {
-    id: "preview-t1",
-    project_id: "preview-1",
-    title: "zsh",
-    cwd: "/Users/dev/code/bare",
-    cols: 80,
-    rows: 16,
-    alive: true,
-    exit_code: null,
-  },
-];
-
-export function createPreviewSnapshot(): TerminalSnapshot {
-  const makeLine = (
-    text: string,
-    fg: TerminalColor = { kind: "default" },
-    bold = false,
-  ): TerminalLine => ({
-    spans: text
-      ? [
-          {
-            start_col: 0,
-            col_width: text.length,
-            text,
-            fg,
-            bg: { kind: "default" },
-            bold,
-            italic: false,
-            underline: false,
-            inverse: false,
-          },
-        ]
-      : [],
-  });
-
-  return {
-    terminal_id: "preview-t1",
-    cols: 80,
-    rows: 16,
-    seq: 1,
-    cursor_row: 2,
-    cursor_col: 2,
-    cursor_visible: true,
-    title: "zsh",
-    cwd: "/Users/dev/code/bare",
-    alive: true,
-    exit_code: null,
-    scrollback_len: 0,
-    scroll_offset: 0,
-    application_cursor: false,
-    bracketed_paste: false,
-    alternate_screen: false,
-    lines: [
-      makeLine("bare browser preview — run inside Tauri for live PTY sessions", {
-        kind: "indexed",
-        index: 8,
-      }),
-      makeLine("persistent daemon terminals stay alive across project switches", {
-        kind: "indexed",
-        index: 10,
-      }, true),
-      makeLine("$ "),
-      ...Array.from({ length: 13 }, () => ({ spans: [] })),
-    ],
-  };
 }

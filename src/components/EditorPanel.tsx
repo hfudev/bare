@@ -1,7 +1,8 @@
+import { useEffect, useState } from "react";
+
 import {
-  type GrammarPlugin,
   isMacPlatform,
-  type LspDiagnostic,
+  type LspCallHierarchy,
   type LspLocation,
   type ThemePlugin,
 } from "../lib/bareApi";
@@ -31,11 +32,9 @@ interface EditorPanelProps {
   themes: ThemePlugin[];
   selectedThemeId: string | null;
   activeTheme: ThemePlugin | null;
-  grammarPlugin: GrammarPlugin | null;
-  diagnostics: LspDiagnostic[];
+  callHierarchy: LspCallHierarchy | null;
   jumpTarget: JumpTarget | null;
   notice: string | null;
-  isDesktop: boolean;
   onSelectTab: (path: string) => void;
   onCloseTab: (path: string) => void;
   onChangeContent: (path: string, nextContent: string) => void;
@@ -47,6 +46,20 @@ interface EditorPanelProps {
   onSelectTheme: (themeId: string | null) => void;
   onReloadPlugins: () => void;
   onGotoLocation: (location: LspLocation) => void;
+  onCallHierarchy: (result: LspCallHierarchy | null, notice?: string) => void;
+  onCloseCallHierarchy: () => void;
+}
+
+function relativeDisplay(root: string | null, absPath: string): string {
+  if (!root) {
+    return absPath;
+  }
+  const normalizedRoot = root.replace(/\\/g, "/").replace(/\/+$/, "");
+  const normalizedAbs = absPath.replace(/\\/g, "/");
+  if (normalizedAbs.startsWith(`${normalizedRoot}/`)) {
+    return normalizedAbs.slice(normalizedRoot.length + 1);
+  }
+  return absPath;
 }
 
 export function EditorPanel({
@@ -57,11 +70,9 @@ export function EditorPanel({
   themes,
   selectedThemeId,
   activeTheme,
-  grammarPlugin,
-  diagnostics,
+  callHierarchy,
   jumpTarget,
   notice,
-  isDesktop,
   onSelectTab,
   onCloseTab,
   onChangeContent,
@@ -73,11 +84,49 @@ export function EditorPanel({
   onSelectTheme,
   onReloadPlugins,
   onGotoLocation,
+  onCallHierarchy,
+  onCloseCallHierarchy,
 }: EditorPanelProps) {
   const modSymbol = isMacPlatform() ? "⌘" : "Ctrl+";
   const activeTab = tabs.find((tab) => tab.path === activePath) ?? null;
-  const errorCount = diagnostics.filter((d) => d.severity === 1).length;
-  const warnCount = diagnostics.filter((d) => d.severity === 2).length;
+  const [hierarchyMode, setHierarchyMode] = useState<"callers" | "callees">(
+    "callers",
+  );
+
+  // Default to whichever side has entries when a new call hierarchy opens.
+  useEffect(() => {
+    if (!callHierarchy) {
+      return;
+    }
+    if (
+      callHierarchy.callers.length === 0 &&
+      callHierarchy.callees.length > 0
+    ) {
+      setHierarchyMode("callees");
+    } else {
+      setHierarchyMode("callers");
+    }
+  }, [callHierarchy]);
+
+  // Allow Escape to dismiss the call hierarchy drawer cleanly.
+  useEffect(() => {
+    if (!callHierarchy) {
+      return;
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        onCloseCallHierarchy();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [callHierarchy, onCloseCallHierarchy]);
+
+  const hierarchyItems = callHierarchy
+    ? hierarchyMode === "callers"
+      ? callHierarchy.callers
+      : callHierarchy.callees
+    : [];
 
   return (
     <main className="editor-pane" aria-label="Editor">
@@ -136,19 +185,6 @@ export function EditorPanel({
               {notice}
             </span>
           ) : null}
-          {activeTab && (errorCount > 0 || warnCount > 0) ? (
-            <span
-              className="diag-badge"
-              title={`${errorCount} error(s), ${warnCount} warning(s)`}
-            >
-              {errorCount > 0 ? (
-                <span className="diag-err">{errorCount}E</span>
-              ) : null}
-              {warnCount > 0 ? (
-                <span className="diag-warn">{warnCount}W</span>
-              ) : null}
-            </span>
-          ) : null}
           {themes.length > 0 ? (
             <select
               className="theme-select"
@@ -174,11 +210,11 @@ export function EditorPanel({
                   ? "mini-button mini-button--accent"
                   : "mini-button"
               }
-              disabled={!isDesktop || activeTab.saving}
+              disabled={activeTab.saving}
               onClick={() => onSaveTab(activeTab.path)}
               title={`Save (${modSymbol}S)`}
             >
-              {activeTab.saving ? "Saving…" : `Save`}
+              {activeTab.saving ? "Saving…" : "Save"}
             </button>
           ) : null}
           <button
@@ -193,7 +229,6 @@ export function EditorPanel({
           <button
             type="button"
             className="mini-button"
-            disabled={!isDesktop}
             onClick={onReloadPlugins}
             title="Reload declarative plugins from ~/.config/bare/plugins/"
           >
@@ -202,7 +237,6 @@ export function EditorPanel({
           <button
             type="button"
             className="mini-button"
-            disabled={!isDesktop}
             onClick={onOpenSettings}
             title="Open ~/.config/bare/settings.json"
           >
@@ -247,21 +281,17 @@ export function EditorPanel({
           language={activeTab.language}
           content={activeTab.content}
           projectRoot={projectRoot}
-          isDesktop={isDesktop}
           activeTheme={activeTheme}
-          grammarPlugin={grammarPlugin}
-          diagnostics={diagnostics}
           jumpTarget={jumpTarget}
           onChange={onChangeContent}
           onSave={onSaveTab}
           onGotoLocation={onGotoLocation}
+          onCallHierarchy={onCallHierarchy}
         />
       ) : (
         <div className="editor-empty">
           <div className="editor-card">
-            <h1 className="brand-mark">
-              {projectName ?? "bare"}
-            </h1>
+            <h1 className="brand-mark">{projectName ?? "bare"}</h1>
             {projectRoot ? (
               <p className="editor-path">{projectRoot}</p>
             ) : (
@@ -286,10 +316,102 @@ export function EditorPanel({
                 <code>{modSymbol}P</code> Quick open ·{" "}
                 <code>{modSymbol}S</code> Format &amp; save
               </li>
+              <li>
+                <code>F12</code> / <code>{modSymbol}Click</code> Definition ·{" "}
+                <code>Shift+F12</code> Callers &amp; Callees
+              </li>
             </ul>
           </div>
         </div>
       )}
+
+      {callHierarchy ? (
+        <section
+          className="call-hierarchy"
+          aria-label="Call hierarchy"
+        >
+          <div className="call-hierarchy-head">
+            <div className="call-hierarchy-left">
+              <span className="call-hierarchy-symbol">
+                {callHierarchy.symbol.name}
+              </span>
+              <div className="call-hierarchy-tabs" role="tablist">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={hierarchyMode === "callers"}
+                  className={
+                    hierarchyMode === "callers"
+                      ? "mini-button mini-button--accent"
+                      : "mini-button"
+                  }
+                  onClick={() => setHierarchyMode("callers")}
+                >
+                  Callers ({callHierarchy.callers.length})
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={hierarchyMode === "callees"}
+                  className={
+                    hierarchyMode === "callees"
+                      ? "mini-button mini-button--accent"
+                      : "mini-button"
+                  }
+                  onClick={() => setHierarchyMode("callees")}
+                >
+                  Callees ({callHierarchy.callees.length})
+                </button>
+              </div>
+            </div>
+            <button
+              type="button"
+              className="editor-tab-close"
+              aria-label="Close call hierarchy"
+              title="Close (Esc)"
+              onClick={onCloseCallHierarchy}
+            >
+              ×
+            </button>
+          </div>
+          <div className="call-hierarchy-list">
+            {hierarchyItems.length === 0 ? (
+              <div className="call-hierarchy-empty">
+                No {hierarchyMode} found.
+              </div>
+            ) : (
+              hierarchyItems.map((item, idx) => {
+                const rel = relativeDisplay(projectRoot, item.path);
+                return (
+                  <button
+                    key={`${item.path}:${item.line}:${item.col}:${idx}`}
+                    type="button"
+                    className="call-hierarchy-row"
+                    onClick={() =>
+                      onGotoLocation({
+                        path: item.path,
+                        line: item.line,
+                        col: item.col,
+                      })
+                    }
+                    title={`${item.path}:${item.line}:${item.col}`}
+                  >
+                    <span className="call-hierarchy-name">{item.name}</span>
+                    {item.detail ? (
+                      <span className="call-hierarchy-detail">
+                        {item.detail}
+                      </span>
+                    ) : null}
+                    <span className="call-hierarchy-loc">
+                      {rel}:{item.line}
+                    </span>
+                  </button>
+                );
+              })
+            )}
+          </div>
+        </section>
+      ) : null}
     </main>
   );
 }

@@ -13,7 +13,6 @@ interface TerminalPanelProps {
   activeTerminalId: string | null;
   snapshot: TerminalSnapshot | null;
   scrollOffset: number;
-  isDesktop: boolean;
   onSelectTerminal: (terminalId: string) => void;
   onCreateTerminal: () => void;
   onKillTerminal: (terminalId: string) => void;
@@ -29,7 +28,6 @@ export function TerminalPanel({
   activeTerminalId,
   snapshot,
   scrollOffset,
-  isDesktop,
   onSelectTerminal,
   onCreateTerminal,
   onKillTerminal,
@@ -94,7 +92,6 @@ export function TerminalPanel({
                     event.stopPropagation();
                     onKillTerminal(term.id);
                   }}
-                  disabled={!isDesktop}
                 >
                   ×
                 </button>
@@ -109,7 +106,7 @@ export function TerminalPanel({
               onCreateTerminal();
               dispatchGlobalCommand("focus-terminal");
             }}
-            disabled={!isDesktop || !projectName}
+            disabled={!projectName}
             title="New terminal"
           >
             + New
@@ -165,7 +162,7 @@ export function TerminalPanel({
           terminalId={activeTerminalId}
           snapshot={snapshot}
           scrollOffset={scrollOffset}
-          disabled={!isDesktop || !activeTerminalId}
+          disabled={!activeTerminalId}
           onInput={onInput}
           onResize={onResize}
           onScrollChange={onScrollChange}

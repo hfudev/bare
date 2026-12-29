@@ -7,7 +7,7 @@ A minimalist, macOS-first code editor with persistent daemon-backed terminals, d
 - `crates/bare-protocol`: shared IPC message types, NDJSON framing, cross-platform local socket endpoint resolution, and client helpers.
 - `crates/bare-server`: async background daemon owning persistent `portable-pty` + `vt100` terminal sessions and CLI-to-GUI handoff routing.
 - `crates/bare-cli`: `bare` CLI (`bare .`, `bare file:line:col`, `ping`, `status`, `projects`, `open`, `server start`, `server stop`).
-- `src-tauri/`: Tauri v2 desktop wrapper with `.gitignore`-aware workspace/search, declarative plugin loader, unified Rust LSP client, 3-tier formatter, and a thin `#[cfg(target_os = "macos")]` layer.
+- `src-tauri/`: Tauri v2 desktop wrapper with `.gitignore`-aware workspace/search, declarative plugin loader (themes, LSP, external CLI formatters), navigation-only Rust LSP client (definition & call hierarchy), 2-tier CLI formatter, and a thin `#[cfg(target_os = "macos")]` layer.
 - `src/`: Vite, React, and TypeScript UI with CodeMirror 6 and a lightweight DOM terminal viewport (`TerminalView.tsx`).
 
 ## CLI & Key Shortcuts
@@ -15,7 +15,7 @@ A minimalist, macOS-first code editor with persistent daemon-backed terminals, d
 - `bare .` / `bare path/to/file.rs:42:7`: opens the directory or file in the running GUI window (auto-starting `bare-server` and launching the app if needed).
 - `Mod+,` settings, `Mod+1..9` switch project (and its default terminal), `Mod+Shift+1..9` switch terminal within the project.
 - `Mod+P` quick open, `Mod+S` format & save, `Mod+W` close tab, `Mod+Shift+W` close window.
-- `Mod+F` / `Mod+Alt+F` find & replace in file, `Mod+Shift+F` find in project, `Mod+G` / `Mod+Shift+G` next/previous match, `Mod+D` / `Alt+Click` multi-cursor, `F12` / `Mod+Click` go to definition.
+- `Mod+F` / `Mod+Alt+F` find & replace in file, `Mod+Shift+F` find in project, `Mod+G` / `Mod+Shift+G` next/previous match, `Mod+D` / `Alt+Click` multi-cursor, `F12` / `Mod+Click` go to definition, `Shift+F12` call hierarchy (callers & callees).
 - Terminal: `Cmd+K` clear, `Cmd+Left/Right` line start/end, `Cmd+Backspace/Delete` kill to line start/end, `Alt+Left/Right/Backspace/Delete` word motion/delete, `Cmd+Up/Down/Home/End/PageUp/PageDown` scrollback.
 
 ## Development, Bundling & Verification

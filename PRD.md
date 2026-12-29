@@ -31,7 +31,7 @@ Cross-platform core abstractions are built in from Day 1:
 Plugins live under `~/.config/bare/plugins/` and are strictly limited to three declarative, zero-script capabilities (`Theme`, `LSP`, and `Formatter`) with no code execution:
 
 - **Theme plugin** (`~/.config/bare/plugins/themes/*.json`): pure JSON palette and token color definitions, optionally compatible with VS Code `colors` and `tokenColors` keys.
-- **LSP plugin** (`~/.config/bare/plugins/languages/<name>/plugin.toml`): declarative `[lsp]` block declaring language IDs/extensions, `command`, `args`, `initialization_options`, `root_markers`, and env/venv lookup, plus an optional syntax grammar (TextMate `.tmLanguage.json`).
+- **LSP plugin** (`~/.config/bare/plugins/languages/<name>/plugin.toml`): declarative `[lsp]` block declaring language IDs/extensions, `command`, `args`, `initialization_options`, `root_markers`, and env/venv lookup.
 - **Formatter plugin** (`~/.config/bare/plugins/formatters/<name>/plugin.toml`, or combined inside a language plugin's `plugin.toml`): ultra-simple declarative `[formatter]` block with `languages` / `extensions`, `command`, `args` (supporting a `{file}` placeholder), optional `fix_args`, and optional `timeout_ms` (default `5000`). Uses a fixed `stdin -> stdout` contract only — no temp-file modes, no custom scripts, and no lifecycle hooks.
 
 ```toml
@@ -50,7 +50,6 @@ Format-on-save resolves formatters in a strict precedence order:
 
 1. **User config override**: explicit per-language external CLI formatter (`stdin -> stdout`) configured in user settings.
 2. **Installed `Formatter` plugin**: matching declarative `[formatter]` block loaded from `~/.config/bare/plugins/` (`stdin -> stdout`, enforcing `timeout_ms`).
-3. **LSP `textDocument/formatting` fallback**: used only when neither user config nor an installed `Formatter` plugin matches the file.
 
 Every formatting pass is guarded by a document version check so slow runs never overwrite newer edits, alongside baseline whitespace hygiene settings (`trimTrailingWhitespace` and `insertFinalNewline`).
 
