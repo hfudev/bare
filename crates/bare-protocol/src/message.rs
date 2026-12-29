@@ -54,6 +54,11 @@ pub enum Request {
         #[serde(default)]
         scroll_offset: usize,
     },
+    /// Routes a CLI open target (`bare .`, `bare file:line:col`) to a connected GUI window, or
+    /// queues it until one attaches.
+    HandoffOpen { target: OpenTarget },
+    /// Upgrades the socket connection into a GUI handoff event stream.
+    SubscribeGuiEvents,
 }
 
 /// Messages returned by `bare-server` in response to a [`Request`].
@@ -69,8 +74,22 @@ pub enum Response {
     Terminal(TerminalInfo),
     TerminalSnapshot(TerminalSnapshot),
     SnapshotUnchanged { terminal_id: String, seq: u64 },
+    HandoffAccepted { gui_connected: bool },
+    OpenTarget(OpenTarget),
     Ok,
     Error { message: String },
+}
+
+/// Target project directory and optional file location handed off from `bare` CLI to the GUI.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenTarget {
+    pub project_root: String,
+    #[serde(default)]
+    pub file_path: Option<String>,
+    #[serde(default)]
+    pub line: Option<usize>,
+    #[serde(default)]
+    pub col: Option<usize>,
 }
 
 /// Runtime metadata reported by `bare-server` for [`Request::Status`].

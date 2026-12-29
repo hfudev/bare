@@ -115,8 +115,8 @@ mod tests {
 
     use super::*;
     use crate::message::{
-        ProjectInfo, Request, Response, ServerStatus, TerminalColor, TerminalInfo, TerminalLine,
-        TerminalSnapshot, TerminalSpan,
+        OpenTarget, ProjectInfo, Request, Response, ServerStatus, TerminalColor, TerminalInfo,
+        TerminalLine, TerminalSnapshot, TerminalSpan,
     };
 
     #[test]
@@ -230,6 +230,15 @@ mod tests {
                 terminal_id: "t1".into(),
                 scroll_offset: 0,
             },
+            Request::HandoffOpen {
+                target: OpenTarget {
+                    project_root: "/Users/dev/bare".into(),
+                    file_path: Some("/Users/dev/bare/src/main.rs".into()),
+                    line: Some(12),
+                    col: Some(4),
+                },
+            },
+            Request::SubscribeGuiEvents,
         ];
         let mut req_buf = Vec::new();
         for req in &requests {
@@ -269,6 +278,15 @@ mod tests {
                 terminal_id: "t1".into(),
                 seq: 7,
             },
+            Response::HandoffAccepted {
+                gui_connected: true,
+            },
+            Response::OpenTarget(OpenTarget {
+                project_root: "/Users/dev/bare".into(),
+                file_path: Some("/Users/dev/bare/src/main.rs".into()),
+                line: Some(12),
+                col: Some(4),
+            }),
             Response::Ok,
             Response::Error {
                 message: "boom".into(),

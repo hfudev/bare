@@ -6,7 +6,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use bare_protocol::frame::{read_frame, write_frame};
-use bare_protocol::{Endpoint, Request, Response, SOCKET_ENV_VAR, TerminalSnapshot, client};
+use bare_protocol::{
+    Endpoint, OpenTarget, Request, Response, SOCKET_ENV_VAR, TerminalSnapshot, client,
+};
 use interprocess::local_socket::prelude::*;
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
@@ -248,5 +250,53 @@ fn answers_vt_device_attribute_queries_over_pty() {
     let snap = wait_for_output(&env.endpoint, &term_a, "1b 5b 3f 31 3b 32 63");
     assert!(snapshot_text(&snap).contains("1b 5b 3f 31 3b 32 63"));
 
+    env.shutdown();
+}
+
+#[test]
+fn hands_off_open_targets_to_live_and_queued_gui_subscribers() {
+    let mut env = TestEnv::start();
+    let queued = OpenTarget {
+        project_root: env.proj_a.display().to_string(),
+        file_path: Some(env.proj_a.join("main.rs").display().to_string()),
+        line: Some(12),
+        col: Some(3),
+    };
+
+    // No GUI subscriber yet -> queued.
+    let delivered_pre = client::handoff_open(&env.endpoint, &queued).expect("queue handoff");
+    assert!(!delivered_pre);
+
+    // Connect a GUI subscriber and confirm the queued target drains immediately.
+    let mut stream = LocalSocketStream::connect(env.endpoint.to_name().expect("socket name"))
+        .expect("connect gui subscriber");
+    write_frame(&mut stream, &Request::SubscribeGuiEvents).expect("subscribe gui");
+    let mut reader = std::io::BufReader::new(stream);
+    match read_frame::<_, Response>(&mut reader)
+        .expect("read queued target")
+        .expect("non-eof")
+    {
+        Response::OpenTarget(target) => assert_eq!(target, queued),
+        other => panic!("expected queued OpenTarget, got {other:?}"),
+    }
+
+    // Live handoff broadcasts directly while subscriber is attached.
+    let live = OpenTarget {
+        project_root: env.proj_b.display().to_string(),
+        file_path: None,
+        line: None,
+        col: None,
+    };
+    let delivered_live = client::handoff_open(&env.endpoint, &live).expect("live handoff");
+    assert!(delivered_live);
+    match read_frame::<_, Response>(&mut reader)
+        .expect("read live target")
+        .expect("non-eof")
+    {
+        Response::OpenTarget(target) => assert_eq!(target, live),
+        other => panic!("expected live OpenTarget, got {other:?}"),
+    }
+
+    drop(reader);
     env.shutdown();
 }

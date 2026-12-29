@@ -10,7 +10,9 @@ use thiserror::Error;
 
 use crate::endpoint::{Endpoint, EndpointError, SOCKET_ENV_VAR};
 use crate::frame::{FrameError, read_frame, write_frame};
-use crate::message::{ProjectInfo, Request, Response, ServerStatus, TerminalInfo, TerminalSnapshot};
+use crate::message::{
+    OpenTarget, ProjectInfo, Request, Response, ServerStatus, TerminalInfo, TerminalSnapshot,
+};
 
 const START_TIMEOUT: Duration = Duration::from_secs(3);
 const START_POLL_INTERVAL: Duration = Duration::from_millis(25);
@@ -236,6 +238,19 @@ pub fn get_terminal_snapshot(
     )? {
         Response::TerminalSnapshot(snapshot) => Ok(Some(snapshot)),
         Response::SnapshotUnchanged { .. } => Ok(None),
+        _ => Err(ClientError::UnexpectedResponse),
+    }
+}
+
+/// Sends a CLI open target to `bare-server` and returns whether a GUI window was attached.
+pub fn handoff_open(endpoint: &Endpoint, target: &OpenTarget) -> Result<bool, ClientError> {
+    match send_request(
+        endpoint,
+        &Request::HandoffOpen {
+            target: target.clone(),
+        },
+    )? {
+        Response::HandoffAccepted { gui_connected } => Ok(gui_connected),
         _ => Err(ClientError::UnexpectedResponse),
     }
 }

@@ -4,14 +4,18 @@ use std::env;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use bare_protocol::{Endpoint, ProjectInfo, SOCKET_ENV_VAR, TerminalInfo};
+use bare_protocol::{Endpoint, OpenTarget, ProjectInfo, SOCKET_ENV_VAR, TerminalInfo};
 use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+use tokio::sync::broadcast;
 
 use crate::terminal::{TerminalError, TerminalSession};
+
+const MAX_PENDING_HANDOFFS: usize = 8;
 
 #[derive(Debug, Error)]
 pub enum StateError {
@@ -63,6 +67,20 @@ struct Inner {
 pub struct ServerState {
     inner: Mutex<Inner>,
     store_path: PathBuf,
+    handoff_tx: broadcast::Sender<OpenTarget>,
+    gui_subscribers: AtomicUsize,
+    pending_handoffs: Mutex<Vec<OpenTarget>>,
+}
+
+/// Decrements the live GUI subscriber counter when a `SubscribeGuiEvents` stream closes.
+pub struct GuiSubscriberGuard<'a> {
+    counter: &'a AtomicUsize,
+}
+
+impl Drop for GuiSubscriberGuard<'_> {
+    fn drop(&mut self) {
+        self.counter.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 impl ServerState {
@@ -70,6 +88,7 @@ impl ServerState {
     pub fn load(endpoint: &Endpoint) -> Self {
         let store_path = resolve_store_path(endpoint);
         let (projects, next_project_id) = load_persisted_projects(&store_path);
+        let (handoff_tx, _handoff_rx) = broadcast::channel(32);
 
         Self {
             inner: Mutex::new(Inner {
@@ -79,7 +98,46 @@ impl ServerState {
                 next_terminal_id: 1,
             }),
             store_path,
+            handoff_tx,
+            gui_subscribers: AtomicUsize::new(0),
+            pending_handoffs: Mutex::new(Vec::new()),
         }
+    }
+
+    /// Delivers a CLI open target to live GUI subscribers, or queues it until one attaches.
+    pub fn handoff_open(&self, target: OpenTarget) -> bool {
+        if self.gui_subscribers.load(Ordering::Acquire) > 0
+            && self.handoff_tx.send(target.clone()).is_ok()
+        {
+            return true;
+        }
+        let mut pending = lock_unpoisoned(&self.pending_handoffs);
+        if pending.len() >= MAX_PENDING_HANDOFFS {
+            let overflow = pending.len() + 1 - MAX_PENDING_HANDOFFS;
+            pending.drain(0..overflow);
+        }
+        pending.push(target);
+        false
+    }
+
+    /// Registers a GUI handoff stream and drains any queued targets atomically.
+    pub fn attach_gui_subscriber(
+        &self,
+    ) -> (
+        GuiSubscriberGuard<'_>,
+        Vec<OpenTarget>,
+        broadcast::Receiver<OpenTarget>,
+    ) {
+        let rx = self.handoff_tx.subscribe();
+        self.gui_subscribers.fetch_add(1, Ordering::AcqRel);
+        let pending = std::mem::take(&mut *lock_unpoisoned(&self.pending_handoffs));
+        (
+            GuiSubscriberGuard {
+                counter: &self.gui_subscribers,
+            },
+            pending,
+            rx,
+        )
     }
 
     pub fn counts(&self) -> (usize, usize) {

@@ -207,6 +207,9 @@ async fn handle_connection(
             )
             .await;
         }
+        Request::SubscribeGuiEvents => {
+            stream_gui_events(&mut reader, &mut writer, state, &mut stop_rx).await;
+        }
         other => {
             let response = dispatch_request(other, &endpoint, started_at, &state);
             let _ = write_frame_async(&mut writer, &response).await;
@@ -304,7 +307,11 @@ fn dispatch_request(
             }
             Err(err) => error_response(err),
         },
-        Request::Shutdown | Request::SubscribeTerminal { .. } => {
+        Request::HandoffOpen { target } => {
+            let gui_connected = state.handoff_open(target);
+            Response::HandoffAccepted { gui_connected }
+        }
+        Request::Shutdown | Request::SubscribeTerminal { .. } | Request::SubscribeGuiEvents => {
             unreachable!("handled before dispatch_request")
         }
     }
@@ -372,6 +379,60 @@ async fn stream_terminal<R, W>(
                     .is_err()
                 {
                     break;
+                }
+            }
+        }
+    }
+}
+
+async fn stream_gui_events<R, W>(
+    reader: &mut R,
+    writer: &mut W,
+    state: Arc<ServerState>,
+    stop_rx: &mut watch::Receiver<bool>,
+) where
+    R: AsyncReadExt + Unpin,
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    let (_guard, pending, mut handoff_rx) = state.attach_gui_subscriber();
+    for target in pending {
+        if write_frame_async(writer, &Response::OpenTarget(target))
+            .await
+            .is_err()
+        {
+            return;
+        }
+    }
+
+    let mut eof_buf = [0u8; 16];
+    loop {
+        if *stop_rx.borrow() {
+            break;
+        }
+
+        tokio::select! {
+            changed = stop_rx.changed() => {
+                if changed.is_err() || *stop_rx.borrow() {
+                    break;
+                }
+            }
+            read_result = reader.read(&mut eof_buf) => {
+                if matches!(read_result, Ok(0) | Err(_)) {
+                    break;
+                }
+            }
+            received = handoff_rx.recv() => {
+                match received {
+                    Ok(target) => {
+                        if write_frame_async(writer, &Response::OpenTarget(target))
+                            .await
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 }
             }
         }
