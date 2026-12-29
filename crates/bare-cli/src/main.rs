@@ -100,10 +100,11 @@ fn parse_target_spec(raw: &str, cwd: &Path) -> Result<OpenTarget, String> {
 }
 
 fn resolve_path(path: &Path, cwd: &Path) -> PathBuf {
-    if path.is_absolute() {
-        path.to_path_buf()
+    let expanded = bare_protocol::expand_tilde(&path.to_string_lossy());
+    if expanded.is_absolute() {
+        expanded
     } else {
-        cwd.join(path)
+        cwd.join(expanded)
     }
 }
 
@@ -331,13 +332,8 @@ fn run(cli: Cli) -> Result<(), String> {
             }
         }
         Command::Open { path, json } => {
-            let abs_path = if path.is_absolute() {
-                path
-            } else {
-                env::current_dir()
-                    .map_err(|err| err.to_string())?
-                    .join(path)
-            };
+            let cwd = env::current_dir().map_err(|err| err.to_string())?;
+            let abs_path = resolve_path(&path, &cwd);
             let resolved = fs::canonicalize(&abs_path).unwrap_or(abs_path);
             let root = resolved.display().to_string();
 

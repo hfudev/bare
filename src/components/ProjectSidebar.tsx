@@ -109,7 +109,7 @@ export function ProjectSidebar({
                 id={inputId}
                 type="text"
                 className="open-path-input"
-                placeholder="/path/to/project"
+                placeholder="~/path/to/project"
                 value={pathDraft}
                 onChange={(event) => setPathDraft(event.target.value)}
                 onKeyDown={(event) => {

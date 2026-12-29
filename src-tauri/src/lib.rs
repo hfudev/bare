@@ -104,7 +104,10 @@ async fn list_projects() -> Result<Vec<ProjectInfo>, String> {
 
 #[tauri::command]
 async fn open_project(root_path: String) -> Result<ProjectInfo, String> {
-    run_blocking(move |endpoint| with_server(&endpoint, |ep| client::open_project(ep, &root_path)))
+    let expanded = bare_protocol::expand_tilde(root_path.trim())
+        .display()
+        .to_string();
+    run_blocking(move |endpoint| with_server(&endpoint, |ep| client::open_project(ep, &expanded)))
         .await
 }
 

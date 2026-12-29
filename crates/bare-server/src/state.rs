@@ -156,7 +156,8 @@ impl ServerState {
 
     /// Registers a project by canonical directory path (idempotent if already open).
     pub fn open_project(&self, raw_path: &str) -> Result<ProjectInfo, StateError> {
-        let canonical = fs::canonicalize(raw_path)
+        let expanded = bare_protocol::expand_tilde(raw_path.trim());
+        let canonical = fs::canonicalize(&expanded)
             .map_err(|_| StateError::InvalidProjectPath(raw_path.into()))?;
         if !canonical.is_dir() {
             return Err(StateError::InvalidProjectPath(raw_path.into()));
@@ -237,7 +238,7 @@ impl ServerState {
             };
 
             let target = match cwd {
-                Some(raw) if !raw.trim().is_empty() => PathBuf::from(raw),
+                Some(raw) if !raw.trim().is_empty() => bare_protocol::expand_tilde(raw.trim()),
                 _ => PathBuf::from(&project.root_path),
             };
             if !target.is_dir() {
