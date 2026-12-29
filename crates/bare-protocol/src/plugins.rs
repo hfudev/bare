@@ -1,0 +1,942 @@
+//! Shared declarative plugin catalog, installer, and managed binary resolver.
+//!
+//! Used by both `bare` CLI and `bare-desktop` with zero extra network crates: remote manifests
+//! and official LSP/formatter releases are fetched via system `curl`, `gzip`, `tar`, or standard
+//! language toolchains (`go`, `rustup`, `uv`, `npm`).
+
+use std::env;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use serde::Serialize;
+
+/// Curated entry status returned to `bare plugin list` and the in-app Plugins dialog.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CatalogItemStatus {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+    pub description: String,
+    pub installed: bool,
+    pub lsp_command: Option<String>,
+    pub lsp_installed: bool,
+    pub formatter_command: Option<String>,
+    pub formatter_installed: bool,
+}
+
+/// Summary returned after installing a built-in or remote plugin.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct InstallResult {
+    pub id: String,
+    pub kind: String,
+    pub manifest_path: String,
+    pub messages: Vec<String>,
+}
+
+struct CatalogEntry {
+    id: &'static str,
+    name: &'static str,
+    kind: &'static str,
+    description: &'static str,
+    lsp_command: Option<&'static str>,
+    formatter_command: Option<&'static str>,
+    manifest: &'static str,
+}
+
+const CATALOG: &[CatalogEntry] = &[
+    CatalogEntry {
+        id: "go",
+        name: "Go",
+        kind: "language",
+        description: "gopls (definition + callers/callees) and gofmt",
+        lsp_command: Some("gopls"),
+        formatter_command: Some("gofmt"),
+        manifest: r#"[lsp]
+languages = ["go"]
+extensions = ["go"]
+command = "gopls"
+args = ["serve"]
+root_markers = ["go.mod", "go.work"]
+
+[formatter]
+languages = ["go"]
+extensions = ["go"]
+command = "gofmt"
+args = []
+"#,
+    },
+    CatalogEntry {
+        id: "rust",
+        name: "Rust",
+        kind: "language",
+        description: "rust-analyzer (definition + callers/callees) and rustfmt",
+        lsp_command: Some("rust-analyzer"),
+        formatter_command: Some("rustfmt"),
+        manifest: r#"[lsp]
+languages = ["rust"]
+extensions = ["rs"]
+command = "rust-analyzer"
+args = []
+root_markers = ["Cargo.toml"]
+
+[formatter]
+languages = ["rust"]
+extensions = ["rs"]
+command = "rustfmt"
+args = ["--edition", "2024"]
+"#,
+    },
+    CatalogEntry {
+        id: "python",
+        name: "Python",
+        kind: "language",
+        description: "basedpyright/pyright LSP and ruff formatter",
+        lsp_command: Some("basedpyright-langserver"),
+        formatter_command: Some("ruff"),
+        manifest: r#"[lsp]
+languages = ["python"]
+extensions = ["py", "pyi"]
+command = "basedpyright-langserver"
+args = ["--stdio"]
+root_markers = ["pyproject.toml", "setup.py", "requirements.txt", ".git"]
+
+[formatter]
+languages = ["python"]
+extensions = ["py", "pyi"]
+command = "ruff"
+args = ["format", "--stdin-filename", "{file}", "-"]
+fix_args = ["check", "--fix", "--stdin-filename", "{file}", "-"]
+timeout_ms = 5000
+"#,
+    },
+    CatalogEntry {
+        id: "typescript",
+        name: "TypeScript / JS",
+        kind: "language",
+        description: "typescript-language-server (definition + callers/callees)",
+        lsp_command: Some("typescript-language-server"),
+        formatter_command: None,
+        manifest: r#"[lsp]
+languages = ["typescript", "javascript"]
+extensions = ["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"]
+command = "typescript-language-server"
+args = ["--stdio"]
+root_markers = ["tsconfig.json", "jsconfig.json", "package.json"]
+"#,
+    },
+    CatalogEntry {
+        id: "cpp",
+        name: "C / C++",
+        kind: "language",
+        description: "clangd (definition + callers/callees)",
+        lsp_command: Some("clangd"),
+        formatter_command: None,
+        manifest: r#"[lsp]
+languages = ["c", "cpp"]
+extensions = ["c", "h", "cpp", "cc", "cxx", "hpp", "hh", "hxx"]
+command = "clangd"
+args = []
+root_markers = ["compile_commands.json", "CMakeLists.txt", ".git"]
+"#,
+    },
+    CatalogEntry {
+        id: "catppuccin-mocha",
+        name: "Catppuccin Mocha",
+        kind: "theme",
+        description: "Soft dark pastel theme",
+        lsp_command: None,
+        formatter_command: None,
+        manifest: r##"{
+  "name": "Catppuccin Mocha",
+  "type": "dark",
+  "colors": {
+    "editor.background": "#1e1e2e",
+    "editor.foreground": "#cdd6f4",
+    "sideBar.background": "#181825",
+    "statusBar.background": "#11111b",
+    "descriptionForeground": "#a6adc8",
+    "editorLineNumber.foreground": "#6c7086",
+    "panel.border": "#313244",
+    "focusBorder": "#cba6f7",
+    "editorError.foreground": "#f38ba8",
+    "editorWarning.foreground": "#f9e2af"
+  },
+  "tokenColors": [
+    { "scope": ["comment"], "settings": { "foreground": "#6c7086", "fontStyle": "italic" } },
+    { "scope": ["keyword", "storage"], "settings": { "foreground": "#cba6f7" } },
+    { "scope": ["string"], "settings": { "foreground": "#a6e3a1" } },
+    { "scope": ["constant.numeric", "constant.language"], "settings": { "foreground": "#fab387" } },
+    { "scope": ["entity.name.function", "support.function"], "settings": { "foreground": "#89b4fa" } },
+    { "scope": ["entity.name.type", "entity.name.class", "support.type"], "settings": { "foreground": "#f9e2af" } }
+  ]
+}
+"##,
+    },
+    CatalogEntry {
+        id: "tokyo-night",
+        name: "Tokyo Night",
+        kind: "theme",
+        description: "Deep indigo night theme",
+        lsp_command: None,
+        formatter_command: None,
+        manifest: r##"{
+  "name": "Tokyo Night",
+  "type": "dark",
+  "colors": {
+    "editor.background": "#1a1b26",
+    "editor.foreground": "#c0caf5",
+    "sideBar.background": "#16161e",
+    "statusBar.background": "#13131a",
+    "descriptionForeground": "#9aa5ce",
+    "editorLineNumber.foreground": "#565f89",
+    "panel.border": "#292e42",
+    "focusBorder": "#7aa2f7",
+    "editorError.foreground": "#f7768e",
+    "editorWarning.foreground": "#e0af68"
+  },
+  "tokenColors": [
+    { "scope": ["comment"], "settings": { "foreground": "#565f89", "fontStyle": "italic" } },
+    { "scope": ["keyword", "storage"], "settings": { "foreground": "#bb9af7" } },
+    { "scope": ["string"], "settings": { "foreground": "#9ece6a" } },
+    { "scope": ["constant.numeric", "constant.language"], "settings": { "foreground": "#ff9e64" } },
+    { "scope": ["entity.name.function", "support.function"], "settings": { "foreground": "#7aa2f7" } },
+    { "scope": ["entity.name.type", "entity.name.class", "support.type"], "settings": { "foreground": "#2ac3de" } }
+  ]
+}
+"##,
+    },
+    CatalogEntry {
+        id: "github-light",
+        name: "GitHub Light",
+        kind: "theme",
+        description: "Crisp high-contrast light theme",
+        lsp_command: None,
+        formatter_command: None,
+        manifest: r##"{
+  "name": "GitHub Light",
+  "type": "light",
+  "colors": {
+    "editor.background": "#ffffff",
+    "editor.foreground": "#1f2328",
+    "sideBar.background": "#f6f8fa",
+    "statusBar.background": "#eff1f3",
+    "descriptionForeground": "#57606a",
+    "editorLineNumber.foreground": "#8c959f",
+    "panel.border": "#d0d7de",
+    "focusBorder": "#0969da",
+    "editorError.foreground": "#cf222e",
+    "editorWarning.foreground": "#9a6700"
+  },
+  "tokenColors": [
+    { "scope": ["comment"], "settings": { "foreground": "#6e7781", "fontStyle": "italic" } },
+    { "scope": ["keyword", "storage"], "settings": { "foreground": "#cf222e" } },
+    { "scope": ["string"], "settings": { "foreground": "#0a3069" } },
+    { "scope": ["constant.numeric", "constant.language"], "settings": { "foreground": "#0550ae" } },
+    { "scope": ["entity.name.function", "support.function"], "settings": { "foreground": "#8250df" } },
+    { "scope": ["entity.name.type", "entity.name.class", "support.type"], "settings": { "foreground": "#953800" } }
+  ]
+}
+"##,
+    },
+];
+
+/// Resolves `~/.config/bare` (honoring `BARE_CONFIG_DIR` and `XDG_CONFIG_HOME`).
+pub fn config_dir() -> PathBuf {
+    if let Some(raw) = env::var_os("BARE_CONFIG_DIR")
+        && !raw.is_empty()
+    {
+        return PathBuf::from(raw);
+    }
+
+    if let Some(xdg) = env::var_os("XDG_CONFIG_HOME")
+        && !xdg.is_empty()
+    {
+        return PathBuf::from(xdg).join("bare");
+    }
+
+    #[cfg(unix)]
+    if let Some(home) = env::var_os("HOME")
+        && !home.is_empty()
+    {
+        return PathBuf::from(home).join(".config").join("bare");
+    }
+
+    #[cfg(windows)]
+    if let Some(appdata) = env::var_os("APPDATA")
+        && !appdata.is_empty()
+    {
+        return PathBuf::from(appdata).join("bare");
+    }
+
+    env::temp_dir().join("bare-config")
+}
+
+pub fn plugins_dir_in(config_root: &Path) -> PathBuf {
+    config_root.join("plugins")
+}
+
+pub fn plugins_dir() -> PathBuf {
+    plugins_dir_in(&config_dir())
+}
+
+pub fn managed_bin_dir_in(config_root: &Path) -> PathBuf {
+    config_root.join("bin")
+}
+
+pub fn managed_bin_dir() -> PathBuf {
+    managed_bin_dir_in(&config_dir())
+}
+
+fn extra_bin_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    #[cfg(unix)]
+    {
+        if let Some(home) = env::var_os("HOME").filter(|v| !v.is_empty()) {
+            let h = PathBuf::from(home);
+            dirs.push(h.join(".local/bin"));
+            dirs.push(h.join("go/bin"));
+            dirs.push(h.join(".cargo/bin"));
+        }
+        dirs.push(PathBuf::from("/opt/homebrew/bin"));
+        dirs.push(PathBuf::from("/opt/homebrew/opt/rustup/bin"));
+        dirs.push(PathBuf::from("/usr/local/bin"));
+    }
+    dirs
+}
+
+fn executable_name(command: &str) -> String {
+    #[cfg(windows)]
+    {
+        if command.ends_with(".exe") || command.ends_with(".cmd") {
+            command.to_string()
+        } else {
+            format!("{command}.exe")
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        command.to_string()
+    }
+}
+
+/// Resolves a CLI/LSP binary from `<config>/bin`, `$PATH`, and common user/Homebrew directories.
+pub fn resolve_command_in(config_root: &Path, command: &str) -> Option<PathBuf> {
+    let raw = Path::new(command);
+    if raw.is_absolute() || command.contains(['/', '\\']) {
+        return raw.is_file().then(|| raw.to_path_buf());
+    }
+
+    let name = executable_name(command);
+    let managed = managed_bin_dir_in(config_root).join(&name);
+    if managed.is_file() {
+        return Some(managed);
+    }
+
+    if let Some(path_var) = env::var_os("PATH") {
+        for dir in env::split_paths(&path_var) {
+            let candidate = dir.join(&name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+
+    for dir in extra_bin_dirs() {
+        let candidate = dir.join(&name);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+
+    None
+}
+
+pub fn resolve_command(command: &str) -> Option<PathBuf> {
+    resolve_command_in(&config_dir(), command)
+}
+
+fn manifest_path_for(plugins_root: &Path, kind: &str, id: &str) -> PathBuf {
+    if kind == "theme" {
+        plugins_root.join("themes").join(format!("{id}.json"))
+    } else {
+        plugins_root.join("languages").join(id).join("plugin.toml")
+    }
+}
+
+/// Lists built-in catalog items with installation and binary readiness status.
+pub fn list_catalog_in(config_root: &Path) -> Vec<CatalogItemStatus> {
+    let plugins_root = plugins_dir_in(config_root);
+    CATALOG
+        .iter()
+        .map(|entry| {
+            let installed = manifest_path_for(&plugins_root, entry.kind, entry.id).is_file();
+            let lsp_installed = entry
+                .lsp_command
+                .is_some_and(|cmd| resolve_command_in(config_root, cmd).is_some());
+            let formatter_installed = entry
+                .formatter_command
+                .is_some_and(|cmd| resolve_command_in(config_root, cmd).is_some());
+
+            CatalogItemStatus {
+                id: entry.id.into(),
+                name: entry.name.into(),
+                kind: entry.kind.into(),
+                description: entry.description.into(),
+                installed,
+                lsp_command: entry.lsp_command.map(Into::into),
+                lsp_installed,
+                formatter_command: entry.formatter_command.map(Into::into),
+                formatter_installed,
+            }
+        })
+        .collect()
+}
+
+pub fn list_catalog() -> Vec<CatalogItemStatus> {
+    list_catalog_in(&config_dir())
+}
+
+/// Installs a built-in plugin by ID or downloads a remote `.toml` / `.json` manifest URL.
+pub fn install_plugin_in(
+    config_root: &Path,
+    target: &str,
+    install_binaries: bool,
+) -> Result<InstallResult, String> {
+    let trimmed = target.trim();
+    if trimmed.is_empty() {
+        return Err("plugin target cannot be empty".into());
+    }
+    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        return install_from_url(config_root, trimmed);
+    }
+
+    let key = trimmed.to_lowercase();
+    let Some(entry) = CATALOG.iter().find(|item| item.id == key) else {
+        let available: Vec<&str> = CATALOG.iter().map(|item| item.id).collect();
+        return Err(format!(
+            "unknown plugin '{trimmed}'. Available: {} (or pass an https:// URL to a .toml/.json file)",
+            available.join(", ")
+        ));
+    };
+
+    let plugins_root = plugins_dir_in(config_root);
+    let mut messages = Vec::new();
+    let mut manifest_text = entry.manifest.to_string();
+
+    if install_binaries && entry.kind == "language" {
+        let bin_dir = managed_bin_dir_in(config_root);
+        fs::create_dir_all(&bin_dir)
+            .map_err(|err| format!("failed to create {}: {err}", bin_dir.display()))?;
+
+        match entry.id {
+            "go" => {
+                if let Some(found) = resolve_command_in(config_root, "gopls") {
+                    messages.push(format!("gopls already available at {}", found.display()));
+                } else {
+                    messages.push(install_gopls(config_root, &bin_dir)?);
+                }
+                if let Some(found) = resolve_command_in(config_root, "gofmt") {
+                    messages.push(format!("gofmt already available at {}", found.display()));
+                } else {
+                    messages.push("gofmt not found (install Go toolchain)".into());
+                }
+            }
+            "rust" => {
+                if let Some(found) = resolve_command_in(config_root, "rust-analyzer") {
+                    messages.push(format!(
+                        "rust-analyzer already available at {}",
+                        found.display()
+                    ));
+                } else {
+                    messages.push(install_rust_analyzer(config_root, &bin_dir)?);
+                }
+                if let Some(found) = resolve_command_in(config_root, "rustfmt") {
+                    messages.push(format!("rustfmt already available at {}", found.display()));
+                } else {
+                    messages.push("rustfmt not found (run: rustup component add rustfmt)".into());
+                }
+            }
+            "python" => {
+                let (chosen_cmd, msg) = install_python_lsp(config_root, &bin_dir)?;
+                messages.push(msg);
+                if chosen_cmd != "basedpyright-langserver" {
+                    manifest_text =
+                        manifest_text.replace("basedpyright-langserver", chosen_cmd);
+                }
+                if let Some(found) = resolve_command_in(config_root, "ruff") {
+                    messages.push(format!("ruff already available at {}", found.display()));
+                } else {
+                    messages.push(install_ruff(config_root, &bin_dir)?);
+                }
+            }
+            "typescript" => {
+                if let Some(found) = resolve_command_in(config_root, "typescript-language-server") {
+                    messages.push(format!(
+                        "typescript-language-server already available at {}",
+                        found.display()
+                    ));
+                } else {
+                    messages.push(install_typescript_lsp(config_root, &bin_dir)?);
+                }
+            }
+            "cpp" => {
+                if let Some(found) = resolve_command_in(config_root, "clangd") {
+                    messages.push(format!("clangd already available at {}", found.display()));
+                } else if Path::new("/usr/bin/clangd").is_file() {
+                    messages.push("clangd available at /usr/bin/clangd".into());
+                } else {
+                    messages.push(
+                        "clangd not found (install Xcode Command Line Tools or llvm via Homebrew)"
+                            .into(),
+                    );
+                }
+            }
+            _ => {}
+        }
+    } else if !install_binaries
+        && entry.id == "python"
+        && resolve_command_in(config_root, "basedpyright-langserver").is_none()
+        && resolve_command_in(config_root, "pyright-langserver").is_some()
+    {
+        manifest_text = manifest_text.replace("basedpyright-langserver", "pyright-langserver");
+    }
+
+    let manifest_path = manifest_path_for(&plugins_root, entry.kind, entry.id);
+    if let Some(parent) = manifest_path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|err| format!("failed to create {}: {err}", parent.display()))?;
+    }
+    fs::write(&manifest_path, manifest_text)
+        .map_err(|err| format!("failed to write {}: {err}", manifest_path.display()))?;
+
+    Ok(InstallResult {
+        id: entry.id.into(),
+        kind: entry.kind.into(),
+        manifest_path: manifest_path.display().to_string(),
+        messages,
+    })
+}
+
+pub fn install_plugin(target: &str, install_binaries: bool) -> Result<InstallResult, String> {
+    install_plugin_in(&config_dir(), target, install_binaries)
+}
+
+fn sanitize_plugin_id(raw: &str) -> Result<String, String> {
+    let cleaned: String = raw
+        .chars()
+        .filter(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_'))
+        .collect();
+    if cleaned.is_empty() {
+        return Err(format!("could not derive a valid plugin ID from '{raw}'"));
+    }
+    Ok(cleaned.to_lowercase())
+}
+
+fn install_from_url(config_root: &Path, url: &str) -> Result<InstallResult, String> {
+    let clean_url = url.split(['?', '#']).next().unwrap_or(url);
+    let file_name = clean_url.rsplit('/').next().unwrap_or_default();
+    let lower = file_name.to_lowercase();
+
+    let (kind, id) = if let Some(stem) = lower.strip_suffix(".json") {
+        ("theme", sanitize_plugin_id(stem)?)
+    } else if lower == "plugin.toml" {
+        let parent = clean_url
+            .trim_end_matches("plugin.toml")
+            .trim_end_matches('/')
+            .rsplit('/')
+            .next()
+            .unwrap_or("remote");
+        ("language", sanitize_plugin_id(parent)?)
+    } else if let Some(stem) = lower.strip_suffix(".toml") {
+        ("language", sanitize_plugin_id(stem)?)
+    } else {
+        return Err("URL must point to a .toml plugin manifest or .json theme file".into());
+    };
+
+    let output = Command::new("curl")
+        .args(["-fsSL", "--max-time", "20", url])
+        .output()
+        .map_err(|err| format!("failed to run curl: {err}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(if stderr.is_empty() {
+            format!("curl failed with {}", output.status)
+        } else {
+            format!("download failed: {stderr}")
+        });
+    }
+
+    let body = String::from_utf8(output.stdout)
+        .map_err(|err| format!("downloaded file is not valid UTF-8: {err}"))?;
+    if kind == "theme" {
+        serde_json::from_str::<serde_json::Value>(&body)
+            .map_err(|err| format!("downloaded theme is not valid JSON: {err}"))?;
+    }
+
+    let manifest_path = manifest_path_for(&plugins_dir_in(config_root), kind, &id);
+    if let Some(parent) = manifest_path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|err| format!("failed to create {}: {err}", parent.display()))?;
+    }
+    fs::write(&manifest_path, body)
+        .map_err(|err| format!("failed to write {}: {err}", manifest_path.display()))?;
+
+    Ok(InstallResult {
+        id,
+        kind: kind.into(),
+        manifest_path: manifest_path.display().to_string(),
+        messages: vec![format!("Downloaded {url}")],
+    })
+}
+
+/// Removes an installed language, formatter, or theme plugin by ID.
+pub fn remove_plugin_in(config_root: &Path, id: &str) -> Result<bool, String> {
+    let trimmed = id.trim();
+    if trimmed.is_empty() || trimmed.contains(['/', '\\']) || trimmed == "." || trimmed == ".." {
+        return Err(format!("invalid plugin ID: '{id}'"));
+    }
+
+    let plugins_root = plugins_dir_in(config_root);
+    let mut removed = false;
+
+    for dir in [
+        plugins_root.join("languages").join(trimmed),
+        plugins_root.join("formatters").join(trimmed),
+    ] {
+        if dir.is_dir() {
+            fs::remove_dir_all(&dir)
+                .map_err(|err| format!("failed to remove {}: {err}", dir.display()))?;
+            removed = true;
+        }
+    }
+
+    let theme_path = plugins_root.join("themes").join(format!("{trimmed}.json"));
+    if theme_path.is_file() {
+        fs::remove_file(&theme_path)
+            .map_err(|err| format!("failed to remove {}: {err}", theme_path.display()))?;
+        removed = true;
+    }
+
+    Ok(removed)
+}
+
+pub fn remove_plugin(id: &str) -> Result<bool, String> {
+    remove_plugin_in(&config_dir(), id)
+}
+
+fn install_gopls(config_root: &Path, bin_dir: &Path) -> Result<String, String> {
+    let Some(go_bin) = resolve_command_in(config_root, "go") else {
+        return Err("go toolchain not found; install Go to download gopls".into());
+    };
+    let status = Command::new(go_bin)
+        .args(["install", "golang.org/x/tools/gopls@latest"])
+        .env("GOBIN", bin_dir)
+        .status()
+        .map_err(|err| format!("failed to run go install: {err}"))?;
+    if !status.success() {
+        return Err(format!("go install gopls failed with {status}"));
+    }
+    Ok(format!("Installed gopls into {}", bin_dir.display()))
+}
+
+fn rust_analyzer_target() -> Option<&'static str> {
+    match (env::consts::OS, env::consts::ARCH) {
+        ("macos", "aarch64") => Some("aarch64-apple-darwin"),
+        ("macos", "x86_64") => Some("x86_64-apple-darwin"),
+        ("linux", "aarch64") => Some("aarch64-unknown-linux-gnu"),
+        ("linux", "x86_64") => Some("x86_64-unknown-linux-gnu"),
+        _ => None,
+    }
+}
+
+fn install_rust_analyzer(config_root: &Path, bin_dir: &Path) -> Result<String, String> {
+    if let Some(target) = rust_analyzer_target() {
+        let url = format!(
+            "https://github.com/rust-lang/rust-analyzer/releases/latest/download/rust-analyzer-{target}.gz"
+        );
+        let dest = bin_dir.join(executable_name("rust-analyzer"));
+        let gz_path = bin_dir.join(".rust-analyzer.gz");
+
+        let dl_ok = Command::new("curl")
+            .args(["-fsSL", "--max-time", "120", "-o"])
+            .arg(&gz_path)
+            .arg(&url)
+            .status()
+            .is_ok_and(|s| s.success());
+
+        if dl_ok {
+            let unpacked = Command::new("gzip").args(["-dc"]).arg(&gz_path).output();
+            let _ = fs::remove_file(&gz_path);
+            if let Ok(out) = unpacked
+                && out.status.success()
+            {
+                fs::write(&dest, out.stdout)
+                    .map_err(|err| format!("failed to write {}: {err}", dest.display()))?;
+                make_executable(&dest)?;
+                return Ok(format!("Downloaded rust-analyzer to {}", dest.display()));
+            }
+        } else {
+            let _ = fs::remove_file(&gz_path);
+        }
+    }
+
+    if let Some(rustup) = resolve_command_in(config_root, "rustup") {
+        let status = Command::new(rustup)
+            .args(["component", "add", "rust-analyzer"])
+            .status()
+            .map_err(|err| format!("failed to run rustup: {err}"))?;
+        if status.success() {
+            return Ok("Installed rust-analyzer via rustup component add".into());
+        }
+    }
+
+    Err("failed to download rust-analyzer (install via rustup component add rust-analyzer)".into())
+}
+
+fn install_python_lsp(
+    config_root: &Path,
+    bin_dir: &Path,
+) -> Result<(&'static str, String), String> {
+    if let Some(found) = resolve_command_in(config_root, "basedpyright-langserver") {
+        return Ok((
+            "basedpyright-langserver",
+            format!("basedpyright-langserver already available at {}", found.display()),
+        ));
+    }
+    if let Some(found) = resolve_command_in(config_root, "pyright-langserver") {
+        return Ok((
+            "pyright-langserver",
+            format!("Using existing pyright-langserver at {}", found.display()),
+        ));
+    }
+
+    if let Some(uv) = resolve_command_in(config_root, "uv") {
+        let status = Command::new(uv)
+            .args(["tool", "install", "basedpyright"])
+            .env("UV_TOOL_BIN_DIR", bin_dir)
+            .status()
+            .map_err(|err| format!("failed to run uv: {err}"))?;
+        if status.success() {
+            return Ok((
+                "basedpyright-langserver",
+                format!("Installed basedpyright into {}", bin_dir.display()),
+            ));
+        }
+    }
+
+    if let Some(npm) = resolve_command_in(config_root, "npm") {
+        let prefix = config_root.join("tools/python");
+        fs::create_dir_all(&prefix)
+            .map_err(|err| format!("failed to create {}: {err}", prefix.display()))?;
+        let status = Command::new(npm)
+            .args(["install", "--no-audit", "--no-fund", "--prefix"])
+            .arg(&prefix)
+            .arg("basedpyright")
+            .status()
+            .map_err(|err| format!("failed to run npm: {err}"))?;
+        if status.success() {
+            let src = prefix.join("node_modules/.bin/basedpyright-langserver");
+            let dst = bin_dir.join(executable_name("basedpyright-langserver"));
+            link_or_copy(&src, &dst)?;
+            return Ok((
+                "basedpyright-langserver",
+                format!("Installed basedpyright-langserver into {}", bin_dir.display()),
+            ));
+        }
+    }
+
+    Err("neither uv nor npm succeeded while installing basedpyright".into())
+}
+
+fn ruff_target() -> Option<&'static str> {
+    match (env::consts::OS, env::consts::ARCH) {
+        ("macos", "aarch64") => Some("aarch64-apple-darwin"),
+        ("macos", "x86_64") => Some("x86_64-apple-darwin"),
+        ("linux", "aarch64") => Some("aarch64-unknown-linux-gnu"),
+        ("linux", "x86_64") => Some("x86_64-unknown-linux-gnu"),
+        _ => None,
+    }
+}
+
+fn install_ruff(config_root: &Path, bin_dir: &Path) -> Result<String, String> {
+    if let Some(uv) = resolve_command_in(config_root, "uv") {
+        let status = Command::new(uv)
+            .args(["tool", "install", "ruff"])
+            .env("UV_TOOL_BIN_DIR", bin_dir)
+            .status()
+            .map_err(|err| format!("failed to run uv: {err}"))?;
+        if status.success() {
+            return Ok(format!("Installed ruff into {}", bin_dir.display()));
+        }
+    }
+
+    if let Some(target) = ruff_target() {
+        let url = format!(
+            "https://github.com/astral-sh/ruff/releases/latest/download/ruff-{target}.tar.gz"
+        );
+        let tarball = bin_dir.join(".ruff.tar.gz");
+        let dl_ok = Command::new("curl")
+            .args(["-fsSL", "--max-time", "120", "-o"])
+            .arg(&tarball)
+            .arg(&url)
+            .status()
+            .is_ok_and(|s| s.success());
+        if dl_ok {
+            let unpacked = Command::new("tar")
+                .args(["-xzf"])
+                .arg(&tarball)
+                .args(["--strip-components=1", "-C"])
+                .arg(bin_dir)
+                .arg(format!("ruff-{target}/ruff"))
+                .status();
+            let _ = fs::remove_file(&tarball);
+            if unpacked.is_ok_and(|s| s.success()) {
+                let dest = bin_dir.join(executable_name("ruff"));
+                make_executable(&dest)?;
+                return Ok(format!("Downloaded ruff to {}", dest.display()));
+            }
+        } else {
+            let _ = fs::remove_file(&tarball);
+        }
+    }
+
+    Err("failed to install ruff (install via uv tool install ruff or brew install ruff)".into())
+}
+
+fn install_typescript_lsp(config_root: &Path, bin_dir: &Path) -> Result<String, String> {
+    let Some(npm) = resolve_command_in(config_root, "npm") else {
+        return Err("npm not found; install Node.js to download typescript-language-server".into());
+    };
+    let prefix = config_root.join("tools/typescript");
+    fs::create_dir_all(&prefix)
+        .map_err(|err| format!("failed to create {}: {err}", prefix.display()))?;
+    let status = Command::new(npm)
+        .args(["install", "--no-audit", "--no-fund", "--prefix"])
+        .arg(&prefix)
+        .args(["typescript", "typescript-language-server"])
+        .status()
+        .map_err(|err| format!("failed to run npm: {err}"))?;
+    if !status.success() {
+        return Err(format!(
+            "npm install typescript-language-server failed with {status}"
+        ));
+    }
+    let src = prefix.join("node_modules/.bin/typescript-language-server");
+    let dst = bin_dir.join(executable_name("typescript-language-server"));
+    link_or_copy(&src, &dst)?;
+    Ok(format!(
+        "Installed typescript-language-server into {}",
+        bin_dir.display()
+    ))
+}
+
+fn make_executable(path: &Path) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let perms = fs::Permissions::from_mode(0o755);
+        fs::set_permissions(path, perms)
+            .map_err(|err| format!("failed to chmod {}: {err}", path.display()))?;
+    }
+    let _ = path;
+    Ok(())
+}
+
+fn link_or_copy(src: &Path, dst: &Path) -> Result<(), String> {
+    if dst.exists() || dst.symlink_metadata().is_ok() {
+        let _ = fs::remove_file(dst);
+    }
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(src, dst)
+            .map_err(|err| format!("failed to link {}: {err}", dst.display()))?;
+    }
+    #[cfg(not(unix))]
+    {
+        fs::copy(src, dst).map_err(|err| format!("failed to copy {}: {err}", dst.display()))?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use super::*;
+
+    static NEXT_TEST_ID: AtomicU64 = AtomicU64::new(0);
+
+    struct TempConfig(PathBuf);
+
+    impl TempConfig {
+        fn new(label: &str) -> Self {
+            let id = NEXT_TEST_ID.fetch_add(1, Ordering::Relaxed);
+            let path = env::temp_dir().join(format!(
+                "bare-plugin-catalog-{label}-{}-{id}",
+                std::process::id()
+            ));
+            let _ = fs::remove_dir_all(&path);
+            fs::create_dir_all(&path).expect("create temp config");
+            Self(path)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempConfig {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn installs_lists_and_removes_catalog_plugins() {
+        let cfg = TempConfig::new("lifecycle");
+
+        let before = list_catalog_in(cfg.path());
+        assert!(before.iter().any(|item| item.id == "go" && !item.installed));
+        assert!(
+            before
+                .iter()
+                .any(|item| item.id == "catppuccin-mocha" && !item.installed)
+        );
+
+        let go_res = install_plugin_in(cfg.path(), "go", false).expect("install go");
+        assert_eq!(go_res.kind, "language");
+        assert!(Path::new(&go_res.manifest_path).is_file());
+
+        let theme_res =
+            install_plugin_in(cfg.path(), "catppuccin-mocha", false).expect("install theme");
+        assert_eq!(theme_res.kind, "theme");
+        let theme_raw = fs::read_to_string(&theme_res.manifest_path).expect("read theme");
+        serde_json::from_str::<serde_json::Value>(&theme_raw).expect("valid theme json");
+
+        let mid = list_catalog_in(cfg.path());
+        assert!(mid.iter().any(|item| item.id == "go" && item.installed));
+        assert!(
+            mid.iter()
+                .any(|item| item.id == "catppuccin-mocha" && item.installed)
+        );
+
+        assert!(remove_plugin_in(cfg.path(), "go").expect("remove go"));
+        assert!(!remove_plugin_in(cfg.path(), "go").expect("remove go again"));
+        assert!(remove_plugin_in(cfg.path(), "catppuccin-mocha").expect("remove theme"));
+    }
+
+    #[test]
+    fn resolves_managed_bin_and_rejects_bad_targets() {
+        let cfg = TempConfig::new("bin");
+        let bin = managed_bin_dir_in(cfg.path());
+        fs::create_dir_all(&bin).expect("create managed bin");
+        let fake = bin.join(executable_name("bare-fake-lsp"));
+        fs::write(&fake, "").expect("write fake lsp");
+
+        assert_eq!(resolve_command_in(cfg.path(), "bare-fake-lsp"), Some(fake));
+        assert!(install_plugin_in(cfg.path(), "does-not-exist", false).is_err());
+        assert!(install_plugin_in(cfg.path(), "https://example.com/plugin.sh", false).is_err());
+        assert!(remove_plugin_in(cfg.path(), "../escape").is_err());
+    }
+}

@@ -6,6 +6,7 @@ import {
   ProjectSidebar,
   type SidebarMode,
 } from "./components/ProjectSidebar";
+import { PluginsDialog } from "./components/PluginsDialog";
 import { QuickOpenDialog } from "./components/QuickOpenDialog";
 import { TerminalPanel } from "./components/TerminalPanel";
 import {
@@ -128,6 +129,7 @@ export function App() {
   const [sidebarMode, setSidebarMode] = useState<SidebarMode>("files");
   const [searchFocusSeq, setSearchFocusSeq] = useState(0);
   const [quickOpenOpen, setQuickOpenOpen] = useState(false);
+  const [pluginsOpen, setPluginsOpen] = useState(false);
   const [editorByProject, setEditorByProject] = useState<
     Record<string, ProjectEditorState>
   >({});
@@ -645,6 +647,9 @@ export function App() {
         (selectedThemeId &&
           reloaded.themes.find((t) => t.id === selectedThemeId)) ||
         null;
+      if (selectedThemeId && !matched) {
+        setSelectedThemeId(null);
+      }
       applyThemePlugin(matched);
       if (reloaded.warnings.length > 0) {
         showNotice(`Plugins reloaded (${reloaded.warnings.length} warning(s))`);
@@ -1173,7 +1178,7 @@ export function App() {
             onOpenQuickOpen={() => setQuickOpenOpen(true)}
             onOpenSettings={() => void handleOpenSettings()}
             onSelectTheme={(id) => void handleSelectTheme(id)}
-            onReloadPlugins={() => void handleReloadPlugins()}
+            onOpenPlugins={() => setPluginsOpen(true)}
             onGotoLocation={handleGotoLocation}
             onCallHierarchy={handleCallHierarchy}
             onCloseCallHierarchy={() => setCallHierarchy(null)}
@@ -1201,6 +1206,12 @@ export function App() {
         projectRoot={activeProject?.root_path ?? null}
         onClose={() => setQuickOpenOpen(false)}
         onSelectFile={(absPath, relPath) => void handleOpenFile(absPath, relPath)}
+      />
+
+      <PluginsDialog
+        open={pluginsOpen}
+        onClose={() => setPluginsOpen(false)}
+        onChanged={handleReloadPlugins}
       />
     </div>
   );

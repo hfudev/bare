@@ -5,13 +5,11 @@
 //! 2. Installed declarative `Formatter` plugin (`~/.config/bare/plugins/`).
 
 use std::collections::BTreeMap;
-use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
-use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
@@ -79,30 +77,7 @@ pub struct FormatResult {
 
 /// Resolves `~/.config/bare` (honoring `BARE_CONFIG_DIR` and `XDG_CONFIG_HOME` overrides).
 pub fn config_dir() -> PathBuf {
-    if let Some(raw) = env::var_os("BARE_CONFIG_DIR")
-        && !raw.is_empty()
-    {
-        return PathBuf::from(raw);
-    }
-
-    if let Some(xdg) = env::var_os("XDG_CONFIG_HOME")
-        && !xdg.is_empty()
-    {
-        return PathBuf::from(xdg).join("bare");
-    }
-
-    #[cfg(unix)]
-    if let Some(home) = env::var_os("HOME")
-        && !home.is_empty()
-    {
-        return PathBuf::from(home).join(".config").join("bare");
-    }
-
-    if let Some(dirs) = ProjectDirs::from("dev", "bare", "bare") {
-        return dirs.config_dir().to_path_buf();
-    }
-
-    env::temp_dir().join("bare-config")
+    bare_protocol::plugins::config_dir()
 }
 
 pub fn settings_path() -> PathBuf {
@@ -239,7 +214,9 @@ async fn run_cli_pass(
     project_root: Option<&str>,
     input: &str,
 ) -> Result<String, String> {
-    let mut cmd = Command::new(command);
+    let resolved_bin = bare_protocol::plugins::resolve_command(command)
+        .unwrap_or_else(|| PathBuf::from(command));
+    let mut cmd = Command::new(&resolved_bin);
     for arg in args {
         cmd.arg(arg.replace("{file}", file_path));
     }

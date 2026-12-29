@@ -4,6 +4,7 @@ pub mod client;
 pub mod endpoint;
 pub mod frame;
 pub mod message;
+pub mod plugins;
 
 use std::env;
 use std::path::{Path, PathBuf};

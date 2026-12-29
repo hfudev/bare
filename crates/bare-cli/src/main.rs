@@ -56,6 +56,34 @@ enum Command {
         #[command(subcommand)]
         action: ServerCommand,
     },
+    /// List, install, or remove declarative plugins and LSP/formatter binaries.
+    Plugin {
+        #[command(subcommand)]
+        action: PluginCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum PluginCommand {
+    /// List curated plugins and their binary readiness.
+    List {
+        /// Output raw JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Install a curated plugin (go, rust, python, typescript, cpp, theme) or remote manifest URL.
+    Install {
+        /// Plugin ID or https:// URL to a .toml/.json file.
+        target: String,
+        /// Write only the manifest without downloading LSP/formatter binaries.
+        #[arg(long)]
+        no_binary: bool,
+    },
+    /// Remove an installed plugin by ID.
+    Remove {
+        /// Plugin ID to remove.
+        id: String,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -379,6 +407,54 @@ fn run(cli: Cli) -> Result<(), String> {
                 }
             }
         },
+        Command::Plugin { action } => match action {
+            PluginCommand::List { json } => {
+                let items = bare_protocol::plugins::list_catalog();
+                if json {
+                    let text = serde_json::to_string(&items).map_err(|err| err.to_string())?;
+                    println!("{text}");
+                } else {
+                    for item in items {
+                        let mark = if item.installed { "[x]" } else { "[ ]" };
+                        let mut parts = Vec::new();
+                        if let Some(cmd) = item.lsp_command {
+                            parts.push(if item.lsp_installed {
+                                format!("{cmd} ✓")
+                            } else {
+                                format!("{cmd} (missing)")
+                            });
+                        }
+                        if let Some(cmd) = item.formatter_command {
+                            parts.push(if item.formatter_installed {
+                                format!("{cmd} ✓")
+                            } else {
+                                format!("{cmd} (missing)")
+                            });
+                        }
+                        let detail = if parts.is_empty() {
+                            item.description
+                        } else {
+                            parts.join(", ")
+                        };
+                        println!("{mark} {:<18} {:<8} {}", item.id, item.kind, detail);
+                    }
+                }
+            }
+            PluginCommand::Install { target, no_binary } => {
+                let res = bare_protocol::plugins::install_plugin(&target, !no_binary)?;
+                println!("Installed {} ({}) -> {}", res.id, res.kind, res.manifest_path);
+                for msg in res.messages {
+                    println!("  {msg}");
+                }
+            }
+            PluginCommand::Remove { id } => {
+                if bare_protocol::plugins::remove_plugin(&id)? {
+                    println!("Removed plugin {id}");
+                } else {
+                    println!("Plugin {id} is not installed");
+                }
+            }
+        },
     }
 
     Ok(())
@@ -465,5 +541,40 @@ mod tests {
 
         let status = Cli::try_parse_from(["bare", "status", "--json"]).expect("parse status --json");
         assert!(matches!(status.command, Some(Command::Status { json: true })));
+
+        let plist = Cli::try_parse_from(["bare", "plugin", "list"]).expect("parse plugin list");
+        assert!(matches!(
+            plist.command,
+            Some(Command::Plugin {
+                action: PluginCommand::List { json: false }
+            })
+        ));
+
+        let pinst = Cli::try_parse_from(["bare", "plugin", "install", "go"])
+            .expect("parse plugin install go");
+        assert!(matches!(
+            pinst.command,
+            Some(Command::Plugin {
+                action: PluginCommand::Install { ref target, no_binary: false }
+            }) if target == "go"
+        ));
+
+        let pinst_no_bin = Cli::try_parse_from(["bare", "plugin", "install", "--no-binary", "rust"])
+            .expect("parse plugin install --no-binary rust");
+        assert!(matches!(
+            pinst_no_bin.command,
+            Some(Command::Plugin {
+                action: PluginCommand::Install { ref target, no_binary: true }
+            }) if target == "rust"
+        ));
+
+        let prem =
+            Cli::try_parse_from(["bare", "plugin", "remove", "go"]).expect("parse plugin remove");
+        assert!(matches!(
+            prem.command,
+            Some(Command::Plugin {
+                action: PluginCommand::Remove { ref id }
+            }) if id == "go"
+        ));
     }
 }

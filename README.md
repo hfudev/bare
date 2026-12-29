@@ -40,4 +40,4 @@ Bundles are ad-hoc signed rather than notarized. On first launch after downloadi
 xattr -cr /Applications/Bare.app
 ```
 
-Declarative plugins live under `~/.config/bare/plugins/` (`themes/*.json`, `languages/<name>/plugin.toml`, `formatters/<name>/plugin.toml`). See [PRD.md](PRD.md) for the full architecture and spec.
+Declarative plugins live under `~/.config/bare/plugins/` (`themes/*.json`, `languages/<name>/plugin.toml`, `formatters/<name>/plugin.toml`) with managed binaries under `~/.config/bare/bin/`. Install curated languages (`go`, `rust`, `python`, `typescript`, `cpp`), themes (`catppuccin-mocha`, `tokyo-night`, `github-light`), or remote `.toml`/`.json` URLs via `bare plugin list|install|remove` or the in-app **Plugins** dialog. See [PRD.md](PRD.md) for the full architecture and spec.

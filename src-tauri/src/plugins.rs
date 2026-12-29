@@ -556,6 +556,10 @@ pub fn resolve_lsp_command(plugin: &LspPlugin, workspace_root: &Path) -> PathBuf
         }
     }
 
+    if let Some(resolved) = bare_protocol::plugins::resolve_command(&plugin.command) {
+        return resolved;
+    }
+
     PathBuf::from(&plugin.command)
 }
 

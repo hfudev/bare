@@ -44,7 +44,7 @@ interface EditorPanelProps {
   onOpenQuickOpen: () => void;
   onOpenSettings: () => void;
   onSelectTheme: (themeId: string | null) => void;
-  onReloadPlugins: () => void;
+  onOpenPlugins: () => void;
   onGotoLocation: (location: LspLocation) => void;
   onCallHierarchy: (result: LspCallHierarchy | null, notice?: string) => void;
   onCloseCallHierarchy: () => void;
@@ -82,7 +82,7 @@ export function EditorPanel({
   onOpenQuickOpen,
   onOpenSettings,
   onSelectTheme,
-  onReloadPlugins,
+  onOpenPlugins,
   onGotoLocation,
   onCallHierarchy,
   onCloseCallHierarchy,
@@ -229,10 +229,10 @@ export function EditorPanel({
           <button
             type="button"
             className="mini-button"
-            onClick={onReloadPlugins}
-            title="Reload declarative plugins from ~/.config/bare/plugins/"
+            onClick={onOpenPlugins}
+            title="Install, download, or reload declarative plugins"
           >
-            ↻ Plugins
+            Plugins
           </button>
           <button
             type="button"

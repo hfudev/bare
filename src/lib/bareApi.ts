@@ -393,12 +393,43 @@ export interface LspCallHierarchy {
   callees: LspCallItem[];
 }
 
+export interface CatalogItemStatus {
+  id: string;
+  name: string;
+  kind: "language" | "theme" | string;
+  description: string;
+  installed: boolean;
+  lsp_command: string | null;
+  lsp_installed: boolean;
+  formatter_command: string | null;
+  formatter_installed: boolean;
+}
+
+export interface InstallResult {
+  id: string;
+  kind: string;
+  manifest_path: string;
+  messages: string[];
+}
+
 export function listPlugins(): Promise<PluginRegistrySnapshot> {
   return invoke<PluginRegistrySnapshot>("list_plugins");
 }
 
 export function reloadPlugins(): Promise<PluginRegistrySnapshot> {
   return invoke<PluginRegistrySnapshot>("reload_plugins");
+}
+
+export function listPluginCatalog(): Promise<CatalogItemStatus[]> {
+  return invoke<CatalogItemStatus[]>("list_plugin_catalog");
+}
+
+export function installPlugin(target: string): Promise<InstallResult> {
+  return invoke<InstallResult>("install_plugin", { target });
+}
+
+export function removePlugin(id: string): Promise<boolean> {
+  return invoke<boolean>("remove_plugin", { id });
 }
 
 export function setEditorTheme(theme: string | null): Promise<EditorSettings> {

@@ -418,6 +418,33 @@ async fn reload_plugins(state: State<'_, PluginState>) -> Result<plugins::Plugin
 }
 
 #[tauri::command]
+async fn list_plugin_catalog() -> Result<Vec<bare_protocol::plugins::CatalogItemStatus>, String> {
+    spawn_worker("plugin", || Ok(bare_protocol::plugins::list_catalog())).await
+}
+
+#[tauri::command]
+async fn install_plugin(
+    state: State<'_, PluginState>,
+    target: String,
+) -> Result<bare_protocol::plugins::InstallResult, String> {
+    let result = spawn_worker("plugin", move || {
+        bare_protocol::plugins::install_plugin(&target, true)
+    })
+    .await?;
+    let loaded = spawn_worker("plugin", || Ok(plugins::load_plugins())).await?;
+    state.replace(loaded);
+    Ok(result)
+}
+
+#[tauri::command]
+async fn remove_plugin(state: State<'_, PluginState>, id: String) -> Result<bool, String> {
+    let removed = spawn_worker("plugin", move || bare_protocol::plugins::remove_plugin(&id)).await?;
+    let loaded = spawn_worker("plugin", || Ok(plugins::load_plugins())).await?;
+    state.replace(loaded);
+    Ok(removed)
+}
+
+#[tauri::command]
 async fn set_editor_theme(theme: Option<String>) -> Result<formatter::EditorSettings, String> {
     spawn_worker("settings", move || formatter::save_theme_setting(theme)).await
 }
@@ -601,6 +628,9 @@ pub fn run() {
             set_editor_theme,
             list_plugins,
             reload_plugins,
+            list_plugin_catalog,
+            install_plugin,
+            remove_plugin,
             lsp_did_open,
             lsp_did_change,
             lsp_did_save,
