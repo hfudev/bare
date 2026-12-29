@@ -28,18 +28,31 @@ Cross-platform core abstractions are built in from Day 1:
 
 ## 3. Declarative-Only Plugin Spec
 
-Plugins live under `~/.config/bare/plugins/` and are strictly limited to two declarative categories with zero code execution:
+Plugins live under `~/.config/bare/plugins/` and are strictly limited to three declarative, zero-script capabilities (`Theme`, `LSP`, and `Formatter`) with no code execution:
 
-- **Theme plugins** (`~/.config/bare/plugins/themes/`): JSON palette files defining UI and syntax colors, optionally compatible with VS Code `colors` and `tokenColors` keys.
-- **Language / LSP plugins** (`~/.config/bare/plugins/languages/<name>/plugin.toml`): TOML manifests declaring language IDs, file extensions, LSP server command/args/`initializationOptions`/env lookup, optional syntax grammar (TextMate `.tmLanguage.json`), and an optional external formatter command.
+- **Theme plugin** (`~/.config/bare/plugins/themes/*.json`): pure JSON palette and token color definitions, optionally compatible with VS Code `colors` and `tokenColors` keys.
+- **LSP plugin** (`~/.config/bare/plugins/languages/<name>/plugin.toml`): declarative `[lsp]` block declaring language IDs/extensions, `command`, `args`, `initialization_options`, `root_markers`, and env/venv lookup, plus an optional syntax grammar (TextMate `.tmLanguage.json`).
+- **Formatter plugin** (`~/.config/bare/plugins/formatters/<name>/plugin.toml`, or combined inside a language plugin's `plugin.toml`): ultra-simple declarative `[formatter]` block with `languages` / `extensions`, `command`, `args` (supporting a `{file}` placeholder), optional `fix_args`, and optional `timeout_ms` (default `5000`). Uses a fixed `stdin -> stdout` contract only — no temp-file modes, no custom scripts, and no lifecycle hooks.
+
+```toml
+[formatter]
+languages = ["python"]
+extensions = ["py"]
+command = "ruff"
+args = ["format", "--stdin-filename", "{file}", "-"]
+fix_args = ["check", "--fix", "--stdin-filename", "{file}", "-"] # optional
+timeout_ms = 5000 # optional (default 5000)
+```
 
 ## 4. Format-on-Save Design
 
-Format-on-save follows a deterministic priority order:
+Format-on-save resolves formatters in a strict precedence order:
 
-1. External CLI formatter (`stdin -> stdout`) when configured for the file's language, guarded by a document version check so stale formatter output never overwrites newer edits.
-2. LSP `textDocument/formatting` fallback when no external CLI formatter is configured.
-3. Baseline whitespace hygiene controlled by settings: `trimTrailingWhitespace` and `insertFinalNewline`.
+1. **User config override**: explicit per-language external CLI formatter (`stdin -> stdout`) configured in user settings.
+2. **Installed `Formatter` plugin**: matching declarative `[formatter]` block loaded from `~/.config/bare/plugins/` (`stdin -> stdout`, enforcing `timeout_ms`).
+3. **LSP `textDocument/formatting` fallback**: used only when neither user config nor an installed `Formatter` plugin matches the file.
+
+Every formatting pass is guarded by a document version check so slow runs never overwrite newer edits, alongside baseline whitespace hygiene settings (`trimTrailingWhitespace` and `insertFinalNewline`).
 
 ## 5. Step-by-Step Roadmap & Checklist
 
@@ -62,11 +75,12 @@ Format-on-save follows a deterministic priority order:
 - [ ] `.gitignore`-aware file tree sidebar (`ignore`).
 - [ ] `Mod+P` quick open and project-wide text search (`ignore`).
 - [ ] CodeMirror 6 editor with tabs, multi-cursor, basic highlighting, save, and external disk change sync.
-- [ ] External CLI format-on-save with document version guard, `trimTrailingWhitespace`, and `insertFinalNewline`.
+- [ ] User-configured external CLI (`stdin -> stdout`) format-on-save with document version guard, `trimTrailingWhitespace`, and `insertFinalNewline` (plugin and LSP layers added in Step 3).
 
 ### Step 3 — Declarative Plugins & Unified LSP Client
 - [ ] Load declarative `Theme` JSON plugins from `~/.config/bare/plugins/themes/`.
-- [ ] Load declarative `Language / LSP` `plugin.toml` manifests from `~/.config/bare/plugins/languages/`.
+- [ ] Load declarative `LSP` `[lsp]` manifests (plus optional syntax grammar) from `~/.config/bare/plugins/languages/`.
+- [ ] Load declarative `Formatter` `[formatter]` manifests from `~/.config/bare/plugins/formatters/` and combined language `plugin.toml` files, wired into format-on-save precedence (user config override > `Formatter` plugin > LSP fallback) with document version guard and `timeout_ms`.
 - [ ] Implement unified Rust LSP client supporting completion, hover, go-to-definition, diagnostics, and `textDocument/formatting` fallback.
 
 ### Step 4 — CLI Handoff, Keymap Polish & Bundling
@@ -77,9 +91,9 @@ Format-on-save follows a deterministic priority order:
 ## 6. Current Status / Agent Handoff
 
 - **Current step:** Step 0 complete — ready for Step 1.
-- **Last commit:** Commit 3 — `feat: scaffold Tauri v2 + Vite React TypeScript desktop shell`.
-- **Completed:** Full Step 0 skeleton across 3 linear commits on `main`: docs/PRD (Commit 1), Rust workspace with `bare-protocol`, `bare-server`, and `bare-cli` (Commit 2), and Tauri v2 (`src-tauri/`) + Vite/React/TypeScript frontend (`src/`) with light/dark CSS-variable theme, 3-pane layout placeholder, live `bare-server` status bar (`Ping` / `Refresh`), and graceful browser-preview fallback (Commit 3).
-- **Verified checks:**
+- **Last commit:** Commit 4 — `docs: add declarative formatter plugin spec to PRD`.
+- **Completed:** Full Step 0 skeleton plus declarative formatter plugin PRD spec across 4 linear commits on `main`: initial PRD/roadmap (Commit 1), Rust workspace with `bare-protocol`, `bare-server`, and `bare-cli` (Commit 2), Tauri v2 (`src-tauri/`) + Vite/React/TypeScript frontend (`src/`) with light/dark CSS-variable theme, 3-pane layout placeholder, live `bare-server` status bar (`Ping` / `Refresh`), and graceful browser-preview fallback (Commit 3), and PRD update expanding the declarative plugin spec to `Theme`, `LSP`, and `Formatter` (`stdin -> stdout`) with explicit format-on-save precedence (Commit 4).
+- **Verified checks (Step 0, Commit 3; Commit 4 is docs-only):**
   - `cargo test --workspace` — passed (5 `bare-protocol` unit tests + 2 `bare-server` IPC lifecycle integration tests; 0 failed).
   - `cargo clippy --workspace --all-targets -- -D warnings` — passed cleanly.
   - `pnpm exec tsc --noEmit && pnpm build` — passed cleanly (`dist/index.html`, CSS, JS built in 213ms).
