@@ -29,4 +29,14 @@ cargo build --workspace
 pnpm run bundle:macos
 ```
 
+## Downloads (GitHub Actions)
+
+The **Build & Bundle** workflow (`.github/workflows/build.yml`) builds downloadable macOS artifacts (`Bare-macos-arm64.dmg` and `Bare-macos-arm64.tar.gz`) on every push/PR to `main`, on `v*` tags (attached to a GitHub Release alongside `x64`), and on manual **Run workflow** dispatch (with an optional `build_intel` toggle).
+
+Bundles are ad-hoc signed rather than notarized. On first launch after downloading, clear Gatekeeper quarantine once if macOS blocks opening:
+
+```sh
+xattr -cr /Applications/Bare.app
+```
+
 Declarative plugins live under `~/.config/bare/plugins/` (`themes/*.json`, `languages/<name>/plugin.toml`, `formatters/<name>/plugin.toml`). See [PRD.md](PRD.md) for the full architecture and spec.
