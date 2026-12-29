@@ -85,12 +85,19 @@ export function isMacPlatform(): boolean {
   return /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
 }
 
-export function ensureServer(): Promise<ServerStatus> {
-  return invoke<ServerStatus>("ensure_server");
+export function errorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
 }
 
-export function fetchServerStatus(): Promise<ServerStatus> {
-  return invoke<ServerStatus>("server_status");
+function subscribeTauriEvent<T>(
+  eventName: string,
+  handler: (payload: T) => void,
+): Promise<() => void> {
+  return listen<T>(eventName, (event) => handler(event.payload));
+}
+
+export function ensureServer(): Promise<ServerStatus> {
+  return invoke<ServerStatus>("ensure_server");
 }
 
 export function pingServer(): Promise<PingResponse> {
@@ -160,18 +167,6 @@ export function resizeTerminal(
   return invoke<void>("resize_terminal", { terminalId, cols, rows });
 }
 
-export function getTerminalSnapshot(
-  terminalId: string,
-  scrollOffset = 0,
-  sinceSeq?: number,
-): Promise<TerminalSnapshot | null> {
-  return invoke<TerminalSnapshot | null>("get_terminal_snapshot", {
-    terminalId,
-    scrollOffset,
-    sinceSeq: sinceSeq ?? null,
-  });
-}
-
 export function subscribeTerminal(
   terminalId: string | null,
   scrollOffset = 0,
@@ -182,9 +177,7 @@ export function subscribeTerminal(
 export function listenTerminalSnapshots(
   handler: (snapshot: TerminalSnapshot) => void,
 ): Promise<() => void> {
-  return listen<TerminalSnapshot>(TERMINAL_SNAPSHOT_EVENT, (event) => {
-    handler(event.payload);
-  });
+  return subscribeTauriEvent(TERMINAL_SNAPSHOT_EVENT, handler);
 }
 
 export interface FileEntry {
@@ -537,25 +530,19 @@ export interface OpenTarget {
 export function listenOpenTargets(
   handler: (target: OpenTarget) => void,
 ): Promise<() => void> {
-  return listen<OpenTarget>(OPEN_TARGET_EVENT, (event) => {
-    handler(event.payload);
-  });
+  return subscribeTauriEvent(OPEN_TARGET_EVENT, handler);
 }
 
 export function listenMenuActions(
   handler: (action: string) => void,
 ): Promise<() => void> {
-  return listen<string>(MENU_ACTION_EVENT, (event) => {
-    handler(event.payload);
-  });
+  return subscribeTauriEvent(MENU_ACTION_EVENT, handler);
 }
 
 export function listenLspDiagnostics(
   handler: (event: LspDiagnosticsEvent) => void,
 ): Promise<() => void> {
-  return listen<LspDiagnosticsEvent>(LSP_DIAGNOSTICS_EVENT, (event) => {
-    handler(event.payload);
-  });
+  return subscribeTauriEvent(LSP_DIAGNOSTICS_EVENT, handler);
 }
 
 export const PREVIEW_FILES: ProjectFile[] = [

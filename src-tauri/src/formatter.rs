@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 
-use crate::lsp::LspManager;
+use crate::lsp::{DocContext, LspManager};
 use crate::plugins::{FormatterPlugin, PluginRegistry};
 
 const DEFAULT_TIMEOUT_MS: u64 = 5_000;
@@ -346,131 +346,133 @@ async fn run_plugin_formatter(
     .await
 }
 
-#[allow(clippy::too_many_arguments)]
+struct FormatRequest<'a> {
+    path: &'a str,
+    language: &'a str,
+    content: String,
+    project_root: Option<&'a str>,
+    version: u64,
+}
+
+fn hygiened_result(
+    version: u64,
+    original: &str,
+    hygiened: String,
+    warning: Option<String>,
+) -> FormatResult {
+    let changed = hygiened != original;
+    FormatResult {
+        version,
+        content: hygiened,
+        changed,
+        formatter_used: None,
+        warning,
+    }
+}
+
+fn formatted_result(
+    version: u64,
+    original: &str,
+    content: String,
+    used: String,
+    warning: Option<String>,
+) -> FormatResult {
+    let changed = content != original;
+    FormatResult {
+        version,
+        content,
+        changed,
+        formatter_used: Some(used),
+        warning,
+    }
+}
+
 async fn format_document_with_context(
     settings: &EditorSettings,
     initial_warning: Option<String>,
     registry: &PluginRegistry,
     lsp: Option<&LspManager>,
-    path: &str,
-    language: &str,
-    content: String,
-    project_root: Option<&str>,
-    version: u64,
+    req: FormatRequest<'_>,
 ) -> FormatResult {
     let hygiened = apply_whitespace_hygiene(
-        &content,
+        &req.content,
         settings.trim_trailing_whitespace,
         settings.insert_final_newline,
     );
 
     if !settings.format_on_save {
-        let changed = hygiened != content;
-        return FormatResult {
-            version,
-            content: hygiened,
-            changed,
-            formatter_used: None,
-            warning: initial_warning,
-        };
+        return hygiened_result(req.version, &req.content, hygiened, initial_warning);
     }
 
     // Tier 1: user config override (`settings.json`). Never falls through to Tier 2/3.
-    if let Some(cfg) = find_user_formatter(settings, language, path) {
+    if let Some(cfg) = find_user_formatter(settings, req.language, req.path) {
         return match run_cli_pass(
             &cfg.command,
             &cfg.args,
             cfg.timeout_ms,
-            path,
-            project_root,
+            req.path,
+            req.project_root,
             &hygiened,
         )
         .await
         {
-            Ok(formatted) => FormatResult {
-                version,
-                changed: formatted != content,
-                content: formatted,
-                formatter_used: Some(cfg.command.clone()),
-                warning: initial_warning,
-            },
-            Err(err) => FormatResult {
-                version,
-                changed: hygiened != content,
-                content: hygiened,
-                formatter_used: None,
-                warning: Some(err),
-            },
+            Ok(formatted) => formatted_result(
+                req.version,
+                &req.content,
+                formatted,
+                cfg.command.clone(),
+                initial_warning,
+            ),
+            Err(err) => hygiened_result(req.version, &req.content, hygiened, Some(err)),
         };
     }
 
     // Tier 2: installed declarative `Formatter` plugin. Never falls through to LSP.
-    if let Some(plugin) = registry.find_formatter(language, path) {
+    if let Some(plugin) = registry.find_formatter(req.language, req.path) {
         return match run_plugin_formatter(
             plugin,
             settings.fix_on_save,
-            path,
-            project_root,
+            req.path,
+            req.project_root,
             &hygiened,
         )
         .await
         {
-            Ok(formatted) => FormatResult {
-                version,
-                changed: formatted != content,
-                content: formatted,
-                formatter_used: Some(format!("plugin:{}", plugin.id)),
-                warning: initial_warning,
-            },
-            Err(err) => FormatResult {
-                version,
-                changed: hygiened != content,
-                content: hygiened,
-                formatter_used: None,
-                warning: Some(err),
-            },
+            Ok(formatted) => formatted_result(
+                req.version,
+                &req.content,
+                formatted,
+                format!("plugin:{}", plugin.id),
+                initial_warning,
+            ),
+            Err(err) => hygiened_result(req.version, &req.content, hygiened, Some(err)),
         };
     }
 
     // Tier 3: LSP `textDocument/formatting` fallback.
     if let Some(lsp_manager) = lsp
-        && let Some(lsp_plugin) = registry.find_lsp(language, path)
+        && let Some(lsp_plugin) = registry.find_lsp(req.language, req.path)
     {
-        return match lsp_manager
-            .format_document(lsp_plugin, path, language, &hygiened, project_root)
-            .await
-        {
-            Ok(Some(formatted)) => FormatResult {
-                version,
-                changed: formatted != content,
-                content: formatted,
-                formatter_used: Some(format!("lsp:{}", lsp_plugin.id)),
-                warning: initial_warning,
-            },
-            Ok(None) => FormatResult {
-                version,
-                changed: hygiened != content,
-                content: hygiened,
-                formatter_used: None,
-                warning: initial_warning,
-            },
-            Err(err) => FormatResult {
-                version,
-                changed: hygiened != content,
-                content: hygiened,
-                formatter_used: None,
-                warning: Some(err),
-            },
+        let doc = DocContext {
+            path: req.path,
+            language: req.language,
+            content: &hygiened,
+            project_root: req.project_root,
+        };
+        return match lsp_manager.format_document(lsp_plugin, &doc).await {
+            Ok(Some(formatted)) => formatted_result(
+                req.version,
+                &req.content,
+                formatted,
+                format!("lsp:{}", lsp_plugin.id),
+                initial_warning,
+            ),
+            Ok(None) => hygiened_result(req.version, &req.content, hygiened, initial_warning),
+            Err(err) => hygiened_result(req.version, &req.content, hygiened, Some(err)),
         };
     }
 
-    FormatResult {
-        version,
-        changed: hygiened != content,
-        content: hygiened,
-        formatter_used: None,
-        warning: initial_warning,
-    }
+    hygiened_result(req.version, &req.content, hygiened, initial_warning)
 }
 
 /// Formats a document using the strict 3-tier precedence (user config > plugin > LSP fallback).
@@ -489,11 +491,13 @@ pub async fn format_document(
         warning,
         registry,
         lsp,
-        path,
-        language,
-        content,
-        project_root,
-        version,
+        FormatRequest {
+            path,
+            language,
+            content,
+            project_root,
+            version,
+        },
     )
     .await
 }
@@ -542,11 +546,13 @@ mod tests {
             None,
             &PluginRegistry::default(),
             None,
-            "/tmp/sample.txt",
-            "text",
-            "hello  ".into(),
-            None,
-            7,
+            FormatRequest {
+                path: "/tmp/sample.txt",
+                language: "text",
+                content: "hello  ".into(),
+                project_root: None,
+                version: 7,
+            },
         )
         .await;
 
@@ -574,11 +580,13 @@ mod tests {
             None,
             &PluginRegistry::default(),
             None,
-            "/tmp/test.slow",
-            "slow",
-            "keep me  ".into(),
-            None,
-            3,
+            FormatRequest {
+                path: "/tmp/test.slow",
+                language: "slow",
+                content: "keep me  ".into(),
+                project_root: None,
+                version: 3,
+            },
         )
         .await;
 
@@ -671,11 +679,13 @@ while True:
             None,
             &full_registry,
             Some(&lsp),
-            "/tmp/a.py",
-            "python",
-            "bad".into(),
-            Some("/tmp"),
-            1,
+            FormatRequest {
+                path: "/tmp/a.py",
+                language: "python",
+                content: "bad".into(),
+                project_root: Some("/tmp"),
+                version: 1,
+            },
         )
         .await;
         assert_eq!(t1.formatter_used.as_deref(), Some("/bin/sh"));
@@ -691,11 +701,13 @@ while True:
             None,
             &full_registry,
             Some(&lsp),
-            "/tmp/a.py",
-            "python",
-            "bad".into(),
-            Some("/tmp"),
-            2,
+            FormatRequest {
+                path: "/tmp/a.py",
+                language: "python",
+                content: "bad".into(),
+                project_root: Some("/tmp"),
+                version: 2,
+            },
         )
         .await;
         assert_eq!(t2.formatter_used.as_deref(), Some("plugin:py-plugin"));
@@ -711,11 +723,13 @@ while True:
             None,
             &lsp_only_registry,
             Some(&lsp),
-            "/tmp/a.py",
-            "python",
-            "bad".into(),
-            Some("/tmp"),
-            3,
+            FormatRequest {
+                path: "/tmp/a.py",
+                language: "python",
+                content: "bad".into(),
+                project_root: Some("/tmp"),
+                version: 3,
+            },
         )
         .await;
         assert_eq!(t3.formatter_used.as_deref(), Some("lsp:py-lsp"));

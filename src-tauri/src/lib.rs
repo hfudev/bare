@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use bare_protocol::frame::{read_frame_async, write_frame_async};
 use bare_protocol::{
-    Endpoint, ProjectInfo, Request, Response, ServerStatus, TerminalInfo, TerminalSnapshot,
+    Endpoint, ProjectInfo, Request, Response, ServerStatus, TerminalInfo,
     client::{self, ClientError},
 };
 use interprocess::local_socket::tokio::Stream as TokioStream;
@@ -26,6 +26,37 @@ const LSP_DIAGNOSTICS_EVENT: &str = "bare://lsp-diagnostics";
 const OPEN_TARGET_EVENT: &str = "bare://open-target";
 
 struct PluginState(Mutex<plugins::PluginRegistry>);
+
+impl PluginState {
+    fn snapshot(&self) -> plugins::PluginRegistry {
+        self.0
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone()
+    }
+
+    fn replace(&self, next: plugins::PluginRegistry) {
+        *self.0.lock().unwrap_or_else(|poison| poison.into_inner()) = next;
+    }
+
+    fn find_lsp(&self, language: &str, path: &str) -> Option<plugins::LspPlugin> {
+        self.0
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .find_lsp(language, path)
+            .cloned()
+    }
+}
+
+async fn spawn_worker<T, F>(label: &str, task: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, String> + Send + 'static,
+{
+    tauri::async_runtime::spawn_blocking(task)
+        .await
+        .map_err(|err| format!("{label} worker failed: {err}"))?
+}
 
 /// Latency measurement returned to the frontend by [`ping_server`].
 #[derive(Debug, Clone, Serialize)]
@@ -72,12 +103,6 @@ where
 /// Ensures `bare-server` is running (auto-starting a sibling binary if needed) and returns status.
 #[tauri::command]
 async fn ensure_server() -> Result<ServerStatus, String> {
-    run_blocking(|endpoint| client::ensure_server(&endpoint).map_err(|err| err.to_string())).await
-}
-
-/// Returns live status from `bare-server`, starting it first if not yet running.
-#[tauri::command]
-async fn server_status() -> Result<ServerStatus, String> {
     run_blocking(|endpoint| client::ensure_server(&endpoint).map_err(|err| err.to_string())).await
 }
 
@@ -182,21 +207,6 @@ async fn resize_terminal(terminal_id: String, cols: u16, rows: u16) -> Result<()
     run_blocking(move |endpoint| {
         with_server(&endpoint, |ep| {
             client::resize_terminal(ep, &terminal_id, cols, rows)
-        })
-    })
-    .await
-}
-
-#[tauri::command]
-async fn get_terminal_snapshot(
-    terminal_id: String,
-    scroll_offset: Option<usize>,
-    since_seq: Option<u64>,
-) -> Result<Option<TerminalSnapshot>, String> {
-    let offset = scroll_offset.unwrap_or(0);
-    run_blocking(move |endpoint| {
-        with_server(&endpoint, |ep| {
-            client::get_terminal_snapshot(ep, &terminal_id, offset, since_seq)
         })
     })
     .await
@@ -353,9 +363,7 @@ async fn list_directory(
     root_path: String,
     rel_path: String,
 ) -> Result<Vec<workspace::FileEntry>, String> {
-    tauri::async_runtime::spawn_blocking(move || workspace::list_directory(&root_path, &rel_path))
-        .await
-        .map_err(|err| format!("workspace worker failed: {err}"))?
+    spawn_worker("workspace", move || workspace::list_directory(&root_path, &rel_path)).await
 }
 
 #[tauri::command]
@@ -363,9 +371,7 @@ async fn list_project_files(
     root_path: String,
     limit: Option<usize>,
 ) -> Result<Vec<workspace::ProjectFile>, String> {
-    tauri::async_runtime::spawn_blocking(move || workspace::list_project_files(&root_path, limit))
-        .await
-        .map_err(|err| format!("workspace worker failed: {err}"))?
+    spawn_worker("workspace", move || workspace::list_project_files(&root_path, limit)).await
 }
 
 #[tauri::command]
@@ -376,25 +382,20 @@ async fn search_project_text(
     max_results: Option<usize>,
 ) -> Result<workspace::SearchResponse, String> {
     let sensitive = case_sensitive.unwrap_or(false);
-    tauri::async_runtime::spawn_blocking(move || {
+    spawn_worker("workspace", move || {
         workspace::search_project_text(&root_path, &query, sensitive, max_results)
     })
     .await
-    .map_err(|err| format!("workspace worker failed: {err}"))?
 }
 
 #[tauri::command]
 async fn read_file_text(path: String) -> Result<workspace::FileReadResult, String> {
-    tauri::async_runtime::spawn_blocking(move || workspace::read_file_text(&path))
-        .await
-        .map_err(|err| format!("workspace worker failed: {err}"))?
+    spawn_worker("workspace", move || workspace::read_file_text(&path)).await
 }
 
 #[tauri::command]
 async fn write_file_text(path: String, content: String) -> Result<workspace::FileMeta, String> {
-    tauri::async_runtime::spawn_blocking(move || workspace::write_file_text(&path, &content))
-        .await
-        .map_err(|err| format!("workspace worker failed: {err}"))?
+    spawn_worker("workspace", move || workspace::write_file_text(&path, &content)).await
 }
 
 #[tauri::command]
@@ -403,50 +404,37 @@ async fn stat_file_change(
     known_mtime_ms: Option<u64>,
     known_hash: Option<String>,
 ) -> Result<workspace::FileChangeStatus, String> {
-    tauri::async_runtime::spawn_blocking(move || {
+    spawn_worker("workspace", move || {
         workspace::stat_file_change(&path, known_mtime_ms, known_hash.as_deref())
     })
     .await
-    .map_err(|err| format!("workspace worker failed: {err}"))?
 }
 
 #[tauri::command]
 async fn get_editor_settings() -> Result<formatter::EditorSettings, String> {
-    tauri::async_runtime::spawn_blocking(formatter::load_settings)
-        .await
-        .map_err(|err| format!("settings worker failed: {err}"))
+    spawn_worker("settings", || Ok(formatter::load_settings())).await
 }
 
 #[tauri::command]
 async fn ensure_settings_file() -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(formatter::ensure_settings_file)
-        .await
-        .map_err(|err| format!("settings worker failed: {err}"))?
+    spawn_worker("settings", formatter::ensure_settings_file).await
 }
 
 #[tauri::command]
 async fn list_plugins(state: State<'_, PluginState>) -> Result<plugins::PluginRegistry, String> {
-    Ok(state
-        .0
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner())
-        .clone())
+    Ok(state.snapshot())
 }
 
 #[tauri::command]
 async fn reload_plugins(state: State<'_, PluginState>) -> Result<plugins::PluginRegistry, String> {
-    let loaded = tauri::async_runtime::spawn_blocking(plugins::load_plugins)
-        .await
-        .map_err(|err| format!("plugin loader failed: {err}"))?;
-    *state.0.lock().unwrap_or_else(|poison| poison.into_inner()) = loaded.clone();
+    let loaded = spawn_worker("plugin", || Ok(plugins::load_plugins())).await?;
+    state.replace(loaded.clone());
     Ok(loaded)
 }
 
 #[tauri::command]
 async fn set_editor_theme(theme: Option<String>) -> Result<formatter::EditorSettings, String> {
-    tauri::async_runtime::spawn_blocking(move || formatter::save_theme_setting(theme))
-        .await
-        .map_err(|err| format!("settings worker failed: {err}"))?
+    spawn_worker("settings", move || formatter::save_theme_setting(theme)).await
 }
 
 #[tauri::command]
@@ -458,18 +446,16 @@ async fn lsp_did_open(
     content: String,
     project_root: Option<String>,
 ) -> Result<(), String> {
-    let plugin = plugin_state
-        .0
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner())
-        .find_lsp(&language, &path)
-        .cloned();
-    let Some(plugin) = plugin else {
+    let Some(plugin) = plugin_state.find_lsp(&language, &path) else {
         return Ok(());
     };
-    lsp_state
-        .did_open(&plugin, &path, &language, &content, project_root.as_deref())
-        .await
+    let doc = lsp::DocContext {
+        path: &path,
+        language: &language,
+        content: &content,
+        project_root: project_root.as_deref(),
+    };
+    lsp_state.did_open(&plugin, &doc).await
 }
 
 #[tauri::command]
@@ -481,18 +467,16 @@ async fn lsp_did_change(
     content: String,
     project_root: Option<String>,
 ) -> Result<(), String> {
-    let plugin = plugin_state
-        .0
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner())
-        .find_lsp(&language, &path)
-        .cloned();
-    let Some(plugin) = plugin else {
+    let Some(plugin) = plugin_state.find_lsp(&language, &path) else {
         return Ok(());
     };
-    lsp_state
-        .did_change(&plugin, &path, &language, &content, project_root.as_deref())
-        .await
+    let doc = lsp::DocContext {
+        path: &path,
+        language: &language,
+        content: &content,
+        project_root: project_root.as_deref(),
+    };
+    lsp_state.did_change(&plugin, &doc).await
 }
 
 #[tauri::command]
@@ -526,26 +510,16 @@ async fn lsp_hover(
     col: u32,
     project_root: Option<String>,
 ) -> Result<Option<lsp::LspHover>, String> {
-    let plugin = plugin_state
-        .0
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner())
-        .find_lsp(&language, &path)
-        .cloned();
-    let Some(plugin) = plugin else {
+    let Some(plugin) = plugin_state.find_lsp(&language, &path) else {
         return Ok(None);
     };
-    lsp_state
-        .hover(
-            &plugin,
-            &path,
-            &language,
-            &content,
-            line,
-            col,
-            project_root.as_deref(),
-        )
-        .await
+    let doc = lsp::DocContext {
+        path: &path,
+        language: &language,
+        content: &content,
+        project_root: project_root.as_deref(),
+    };
+    lsp_state.hover(&plugin, &doc, line, col).await
 }
 
 #[tauri::command]
@@ -560,26 +534,16 @@ async fn lsp_completion(
     col: u32,
     project_root: Option<String>,
 ) -> Result<Vec<lsp::LspCompletionItem>, String> {
-    let plugin = plugin_state
-        .0
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner())
-        .find_lsp(&language, &path)
-        .cloned();
-    let Some(plugin) = plugin else {
+    let Some(plugin) = plugin_state.find_lsp(&language, &path) else {
         return Ok(Vec::new());
     };
-    lsp_state
-        .completion(
-            &plugin,
-            &path,
-            &language,
-            &content,
-            line,
-            col,
-            project_root.as_deref(),
-        )
-        .await
+    let doc = lsp::DocContext {
+        path: &path,
+        language: &language,
+        content: &content,
+        project_root: project_root.as_deref(),
+    };
+    lsp_state.completion(&plugin, &doc, line, col).await
 }
 
 #[tauri::command]
@@ -594,26 +558,16 @@ async fn lsp_goto_definition(
     col: u32,
     project_root: Option<String>,
 ) -> Result<Option<lsp::LspLocation>, String> {
-    let plugin = plugin_state
-        .0
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner())
-        .find_lsp(&language, &path)
-        .cloned();
-    let Some(plugin) = plugin else {
+    let Some(plugin) = plugin_state.find_lsp(&language, &path) else {
         return Ok(None);
     };
-    lsp_state
-        .goto_definition(
-            &plugin,
-            &path,
-            &language,
-            &content,
-            line,
-            col,
-            project_root.as_deref(),
-        )
-        .await
+    let doc = lsp::DocContext {
+        path: &path,
+        language: &language,
+        content: &content,
+        project_root: project_root.as_deref(),
+    };
+    lsp_state.goto_definition(&plugin, &doc, line, col).await
 }
 
 #[tauri::command]
@@ -626,11 +580,7 @@ async fn format_document(
     project_root: Option<String>,
     version: u64,
 ) -> Result<formatter::FormatResult, String> {
-    let registry = plugin_state
-        .0
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner())
-        .clone();
+    let registry = plugin_state.snapshot();
     Ok(formatter::format_document(
         &registry,
         Some(lsp_state.inner().as_ref()),
@@ -673,7 +623,6 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             ping_server,
-            server_status,
             ensure_server,
             list_projects,
             open_project,
@@ -685,7 +634,6 @@ pub fn run() {
             set_active_terminal,
             send_terminal_input,
             resize_terminal,
-            get_terminal_snapshot,
             subscribe_terminal,
             list_directory,
             list_project_files,

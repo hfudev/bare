@@ -16,7 +16,7 @@ import {
   createTerminal,
   ensureServer,
   ensureSettingsFile,
-  fetchServerStatus,
+  errorMessage,
   formatDocument,
   getEditorSettings,
   inTauriRuntime,
@@ -41,6 +41,7 @@ import {
   type PluginRegistrySnapshot,
   PREVIEW_DOC,
   PREVIEW_PROJECTS,
+  PREVIEW_TERMINALS,
   type ProjectInfo,
   readFileText,
   reloadPlugins,
@@ -68,6 +69,44 @@ const EMPTY_EDITOR_STATE: ProjectEditorState = {
   tabs: [],
   activePath: null,
 };
+
+function useTauriSubscription<T>(
+  enabled: boolean,
+  subscribe: (handler: (payload: T) => void) => Promise<() => void>,
+  onPayload: (payload: T) => void,
+  onCleanup?: () => void,
+): void {
+  const onPayloadRef = useRef(onPayload);
+  const onCleanupRef = useRef(onCleanup);
+  onPayloadRef.current = onPayload;
+  onCleanupRef.current = onCleanup;
+
+  useEffect(() => {
+    if (!enabled) {
+      return;
+    }
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+
+    void subscribe((payload) => {
+      if (!disposed) {
+        onPayloadRef.current(payload);
+      }
+    }).then((fn) => {
+      if (disposed) {
+        fn();
+      } else {
+        unlisten = fn;
+      }
+    });
+
+    return () => {
+      disposed = true;
+      unlisten?.();
+      onCleanupRef.current?.();
+    };
+  }, [enabled, subscribe]);
+}
 
 function relativePathFrom(root: string | null, absPath: string): string {
   if (!root) {
@@ -98,9 +137,11 @@ export function App() {
     isDesktop ? null : PREVIEW_PROJECTS[0].id,
   );
   const [terminals, setTerminals] = useState<TerminalInfo[]>(
-    isDesktop ? [] : [],
+    isDesktop ? [] : PREVIEW_TERMINALS,
   );
-  const [activeTerminalId, setActiveTerminalId] = useState<string | null>(null);
+  const [activeTerminalId, setActiveTerminalId] = useState<string | null>(
+    isDesktop ? null : PREVIEW_TERMINALS[0].id,
+  );
   const [snapshot, setSnapshot] = useState<TerminalSnapshot | null>(
     isDesktop ? null : createPreviewSnapshot(),
   );
@@ -201,7 +242,7 @@ export function App() {
 
   const refreshStatusAndProjects = useCallback(async () => {
     const [nextStatus, nextProjects] = await Promise.all([
-      fetchServerStatus(),
+      ensureServer(),
       listProjects(),
     ]);
     setStatus(nextStatus);
@@ -256,15 +297,11 @@ export function App() {
   );
 
   // Subscribe once to Tauri snapshot events and keep metadata aligned with the active terminal.
-  useEffect(() => {
-    if (!isDesktop) {
-      return;
-    }
-    let disposed = false;
-    let unlisten: (() => void) | null = null;
-
-    void listenTerminalSnapshots((next) => {
-      if (disposed || next.terminal_id !== activeTerminalIdRef.current) {
+  useTauriSubscription(
+    isDesktop,
+    listenTerminalSnapshots,
+    (next) => {
+      if (next.terminal_id !== activeTerminalIdRef.current) {
         return;
       }
       setSnapshot(next);
@@ -283,50 +320,19 @@ export function App() {
             : term,
         ),
       );
-    }).then((fn) => {
-      if (disposed) {
-        fn();
-      } else {
-        unlisten = fn;
-      }
-    });
-
-    return () => {
-      disposed = true;
-      unlisten?.();
+    },
+    () => {
       void subscribeTerminal(null, 0).catch(() => {});
-    };
-  }, [isDesktop]);
+    },
+  );
 
   // Subscribe once to LSP diagnostics emitted by `bare-desktop`.
-  useEffect(() => {
-    if (!isDesktop) {
-      return;
-    }
-    let disposed = false;
-    let unlisten: (() => void) | null = null;
-
-    void listenLspDiagnostics((event) => {
-      if (disposed) {
-        return;
-      }
-      setDiagnosticsByPath((prev) => ({
-        ...prev,
-        [event.path]: event.diagnostics,
-      }));
-    }).then((fn) => {
-      if (disposed) {
-        fn();
-      } else {
-        unlisten = fn;
-      }
-    });
-
-    return () => {
-      disposed = true;
-      unlisten?.();
-    };
-  }, [isDesktop]);
+  useTauriSubscription(isDesktop, listenLspDiagnostics, (event) => {
+    setDiagnosticsByPath((prev) => ({
+      ...prev,
+      [event.path]: event.diagnostics,
+    }));
+  });
 
   // Initial bootstrap: ensure daemon is running, load declarative plugins/theme, restore shells.
   const bootstrap = useCallback(async () => {
@@ -354,7 +360,7 @@ export function App() {
       await loadProjectTerminals(first);
     } catch (err) {
       setConnection("disconnected");
-      setError(err instanceof Error ? err.message : String(err));
+      setError(errorMessage(err));
     } finally {
       setBusy(false);
     }
@@ -446,7 +452,7 @@ export function App() {
           ).catch(() => {});
         }
       } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
+        setError(errorMessage(err));
       }
     },
     [isDesktop, updateProjectEditor],
@@ -612,7 +618,7 @@ export function App() {
         });
       } catch (err) {
         updateTab(projectId, path, (tab) => ({ ...tab, saving: false }));
-        setError(err instanceof Error ? err.message : String(err));
+        setError(errorMessage(err));
       } finally {
         savingPathsRef.current.delete(path);
       }
@@ -641,7 +647,7 @@ export function App() {
         }));
         showNotice("Reloaded from disk");
       } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
+        setError(errorMessage(err));
       }
     },
     [isDesktop, showNotice, updateTab],
@@ -670,7 +676,7 @@ export function App() {
       const settingsPath = await ensureSettingsFile();
       await handleOpenFile(settingsPath, "settings.json");
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(errorMessage(err));
     }
   }, [handleOpenFile, isDesktop]);
 
@@ -685,7 +691,7 @@ export function App() {
           await setEditorTheme(themeId);
           showNotice(matched ? `Theme: ${matched.name}` : "Theme: System");
         } catch (err) {
-          setError(err instanceof Error ? err.message : String(err));
+          setError(errorMessage(err));
         }
       }
     },
@@ -712,7 +718,7 @@ export function App() {
         );
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(errorMessage(err));
     }
   }, [isDesktop, selectedThemeId, showNotice]);
 
@@ -839,7 +845,7 @@ export function App() {
         setTerminals(nextTerminals);
         await activateTerminal(opened.id, targetId, 0);
       } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
+        setError(errorMessage(err));
       } finally {
         setBusy(false);
       }
@@ -858,7 +864,7 @@ export function App() {
         await handleOpenPath(selected);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(errorMessage(err));
     }
   }, [handleOpenPath, isDesktop]);
 
@@ -872,7 +878,7 @@ export function App() {
       try {
         await loadProjectTerminals(project);
       } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
+        setError(errorMessage(err));
       }
     },
     [loadProjectTerminals, projects],
@@ -904,7 +910,7 @@ export function App() {
           await loadProjectTerminals(nextProjects[0] ?? null);
         }
       } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
+        setError(errorMessage(err));
       } finally {
         setBusy(false);
       }
@@ -923,7 +929,7 @@ export function App() {
       await activateTerminal(activeProjectId, created.id, 0);
       await refreshStatusAndProjects();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(errorMessage(err));
     }
   }, [activeProjectId, activateTerminal, isDesktop, refreshStatusAndProjects]);
 
@@ -942,7 +948,7 @@ export function App() {
         }
         await refreshStatusAndProjects();
       } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
+        setError(errorMessage(err));
       }
     },
     [
@@ -960,7 +966,7 @@ export function App() {
         return;
       }
       void activateTerminal(activeProjectId, terminalId, 0).catch((err) => {
-        setError(err instanceof Error ? err.message : String(err));
+        setError(errorMessage(err));
       });
     },
     [activeProjectId, activateTerminal],
@@ -990,7 +996,7 @@ export function App() {
             await sendTerminalInput(next.terminalId, next.data);
           }
         } catch (err) {
-          setError(err instanceof Error ? err.message : String(err));
+          setError(errorMessage(err));
         } finally {
           queue.inFlight = false;
           if (queue.pending.length > 0) {
@@ -1034,7 +1040,7 @@ export function App() {
       await refreshStatusAndProjects();
     } catch (err) {
       setConnection("disconnected");
-      setError(err instanceof Error ? err.message : String(err));
+      setError(errorMessage(err));
     } finally {
       setBusy(false);
     }
@@ -1065,7 +1071,7 @@ export function App() {
       }
     } catch (err) {
       setConnection("disconnected");
-      setError(err instanceof Error ? err.message : String(err));
+      setError(errorMessage(err));
     } finally {
       setBusy(false);
     }
@@ -1098,53 +1104,13 @@ export function App() {
     ? (diagnosticsByPath[activeTab.path] ?? [])
     : [];
 
-  // Listen for single-instance CLI handoffs (`bare .`, `bare file:line:col`) via `bare-server`.
-  useEffect(() => {
-    if (!isDesktop) {
-      return;
-    }
-    let disposed = false;
-    let unlisten: (() => void) | null = null;
+  const getActiveTabPath = useCallback(() => {
+    const pid = activeProjectIdRef.current;
+    return pid ? (editorByProjectRef.current[pid]?.activePath ?? null) : null;
+  }, []);
 
-    void listenOpenTargets((target) => {
-      if (disposed) {
-        return;
-      }
-      void (async () => {
-        await handleOpenPath(target.project_root);
-        if (target.file_path) {
-          const jump = target.line
-            ? { line: target.line, col: target.col ?? 1 }
-            : undefined;
-          await handleOpenFile(target.file_path, undefined, jump);
-        }
-      })();
-    }).then((fn) => {
-      if (disposed) {
-        fn();
-      } else {
-        unlisten = fn;
-      }
-    });
-
-    return () => {
-      disposed = true;
-      unlisten?.();
-    };
-  }, [handleOpenFile, handleOpenPath, isDesktop]);
-
-  // Listen for native macOS menu bar commands.
-  useEffect(() => {
-    if (!isDesktop) {
-      return;
-    }
-    let disposed = false;
-    let unlisten: (() => void) | null = null;
-
-    void listenMenuActions((action) => {
-      if (disposed) {
-        return;
-      }
+  const runAppAction = useCallback(
+    (action: string) => {
       switch (action) {
         case "settings":
           void handleOpenSettings();
@@ -1158,20 +1124,14 @@ export function App() {
           }
           break;
         case "save": {
-          const pid = activeProjectIdRef.current;
-          const active = pid
-            ? (editorByProjectRef.current[pid]?.activePath ?? null)
-            : null;
+          const active = getActiveTabPath();
           if (active) {
             void handleSaveTab(active);
           }
           break;
         }
         case "close-tab": {
-          const pid = activeProjectIdRef.current;
-          const active = pid
-            ? (editorByProjectRef.current[pid]?.activePath ?? null)
-            : null;
+          const active = getActiveTabPath();
           if (active) {
             handleCloseTab(active);
           }
@@ -1191,26 +1151,32 @@ export function App() {
           setEditorFocusTrigger((seq) => seq + 1);
           break;
       }
-    }).then((fn) => {
-      if (disposed) {
-        fn();
-      } else {
-        unlisten = fn;
-      }
-    });
+    },
+    [
+      getActiveTabPath,
+      handleCloseTab,
+      handleCreateTerminal,
+      handleOpenPicker,
+      handleOpenSettings,
+      handleSaveTab,
+    ],
+  );
 
-    return () => {
-      disposed = true;
-      unlisten?.();
-    };
-  }, [
-    handleCloseTab,
-    handleCreateTerminal,
-    handleOpenPicker,
-    handleOpenSettings,
-    handleSaveTab,
-    isDesktop,
-  ]);
+  // Listen for single-instance CLI handoffs (`bare .`, `bare file:line:col`) via `bare-server`.
+  useTauriSubscription(isDesktop, listenOpenTargets, (target) => {
+    void (async () => {
+      await handleOpenPath(target.project_root);
+      if (target.file_path) {
+        const jump = target.line
+          ? { line: target.line, col: target.col ?? 1 }
+          : undefined;
+        await handleOpenFile(target.file_path, undefined, jump);
+      }
+    })();
+  });
+
+  // Listen for native macOS menu bar commands.
+  useTauriSubscription(isDesktop, listenMenuActions, runAppAction);
 
   // Global cross-platform `Mod` shortcuts (skip when a native menu accelerator already handled it).
   useEffect(() => {
@@ -1220,35 +1186,50 @@ export function App() {
         return;
       }
       const mod = isMac ? event.metaKey : event.ctrlKey;
-      if (!mod) {
+      if (!mod || event.altKey) {
         return;
       }
       const key = event.key.toLowerCase();
 
-      if (key === "," && !event.shiftKey && !event.altKey) {
-        event.preventDefault();
-        void handleOpenSettings();
+      if (!event.shiftKey) {
+        const actionByKey: Record<string, string> = {
+          ",": "settings",
+          "`": "focus-terminal",
+          e: "focus-editor",
+          p: "quick-open",
+          s: "save",
+          w: "close-tab",
+        };
+        const action = actionByKey[key];
+        if (action) {
+          event.preventDefault();
+          runAppAction(action);
+          return;
+        }
+        if (event.key >= "1" && event.key <= "9") {
+          const target = projects[Number(event.key) - 1];
+          if (target) {
+            event.preventDefault();
+            void handleSelectProject(target.id);
+          }
+        }
         return;
       }
-      if (event.key === "`" && !event.shiftKey && !event.altKey) {
+
+      if (key === "f") {
         event.preventDefault();
-        setTerminalFocusTrigger((seq) => seq + 1);
-        return;
-      }
-      if (key === "e" && !event.shiftKey && !event.altKey) {
+        runAppAction("search-project");
+      } else if (key === "t") {
         event.preventDefault();
-        setEditorFocusTrigger((seq) => seq + 1);
-        return;
-      }
-      if (key === "t" && event.shiftKey && !event.altKey) {
+        runAppAction("new-terminal");
+      } else if (key === "o") {
         event.preventDefault();
-        void handleCreateTerminal();
-        return;
-      }
-      if (
-        event.shiftKey &&
-        !event.altKey &&
-        (event.key === "[" || event.key === "{" || event.key === "]" || event.key === "}")
+        runAppAction("open-folder");
+      } else if (
+        event.key === "[" ||
+        event.key === "{" ||
+        event.key === "]" ||
+        event.key === "}"
       ) {
         const pid = activeProjectIdRef.current;
         const state = pid ? editorByProjectRef.current[pid] : null;
@@ -1260,70 +1241,12 @@ export function App() {
             state.tabs[(idx + dir + state.tabs.length) % state.tabs.length];
           handleSelectTab(next.path);
         }
-        return;
-      }
-      if (key === "p" && !event.shiftKey && !event.altKey) {
-        if (activeProjectIdRef.current) {
-          event.preventDefault();
-          setQuickOpenOpen(true);
-        }
-        return;
-      }
-      if (key === "f" && event.shiftKey && !event.altKey) {
-        event.preventDefault();
-        setSidebarMode("search");
-        setSearchFocusSeq((seq) => seq + 1);
-        return;
-      }
-      if (key === "s" && !event.shiftKey && !event.altKey) {
-        const projectId = activeProjectIdRef.current;
-        const activePath = projectId
-          ? (editorByProjectRef.current[projectId]?.activePath ?? null)
-          : null;
-        if (activePath) {
-          event.preventDefault();
-          void handleSaveTab(activePath);
-        }
-        return;
-      }
-      if (key === "w" && !event.shiftKey && !event.altKey) {
-        const projectId = activeProjectIdRef.current;
-        const activePath = projectId
-          ? (editorByProjectRef.current[projectId]?.activePath ?? null)
-          : null;
-        if (activePath) {
-          event.preventDefault();
-          handleCloseTab(activePath);
-        }
-        return;
-      }
-      if (event.shiftKey && key === "o") {
-        event.preventDefault();
-        void handleOpenPicker();
-        return;
-      }
-      if (!event.shiftKey && !event.altKey && event.key >= "1" && event.key <= "9") {
-        const index = Number(event.key) - 1;
-        const target = projects[index];
-        if (target) {
-          event.preventDefault();
-          void handleSelectProject(target.id);
-        }
       }
     };
 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [
-    handleCloseTab,
-    handleCreateTerminal,
-    handleOpenPicker,
-    handleOpenSettings,
-    handleSaveTab,
-    handleSelectProject,
-    handleSelectTab,
-    projects,
-  ]);
+  }, [handleSelectProject, handleSelectTab, projects, runAppAction]);
 
   return (
     <div className="app-shell">

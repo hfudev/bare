@@ -690,6 +690,14 @@ fn parse_text_edits(value: Value) -> Vec<LspTextEdit> {
 
 type ClientKey = (String, PathBuf);
 
+/// Borrowed document metadata passed to [`LspManager`] operations.
+pub struct DocContext<'a> {
+    pub path: &'a str,
+    pub language: &'a str,
+    pub content: &'a str,
+    pub project_root: Option<&'a str>,
+}
+
 /// Manages active LSP server processes keyed by `(plugin_id, workspace_root)`.
 pub struct LspManager {
     clients: Mutex<HashMap<ClientKey, Arc<LspClient>>>,
@@ -725,39 +733,54 @@ impl LspManager {
         Ok((key, Arc::clone(entry)))
     }
 
-    pub async fn did_open(
+    async fn prepare_doc(
         &self,
         plugin: &LspPlugin,
-        path: &str,
-        language: &str,
-        content: &str,
-        project_root: Option<&str>,
-    ) -> Result<(), String> {
-        let file_path = Path::new(path);
+        doc: &DocContext<'_>,
+        sync_change: bool,
+    ) -> Result<(Arc<LspClient>, String), String> {
+        let file_path = Path::new(doc.path);
         let (key, client) = self
-            .get_or_spawn(plugin, file_path, project_root.map(Path::new))
+            .get_or_spawn(plugin, file_path, doc.project_root.map(Path::new))
             .await?;
         let uri = path_to_file_uri(file_path);
-        client.ensure_open(&uri, language, content);
-        lock_unpoisoned(&self.open_docs).insert(path.to_string(), key);
+        if sync_change {
+            client.did_change(&uri, doc.language, doc.content);
+        } else {
+            client.ensure_open(&uri, doc.language, doc.content);
+        }
+        lock_unpoisoned(&self.open_docs).insert(doc.path.to_string(), key);
+        Ok((client, uri))
+    }
+
+    async fn position_request(
+        &self,
+        plugin: &LspPlugin,
+        doc: &DocContext<'_>,
+        method: &str,
+        line: u32,
+        col: u32,
+    ) -> Result<Value, String> {
+        let (client, uri) = self.prepare_doc(plugin, doc, false).await?;
+        client
+            .request(
+                method,
+                json!({
+                    "textDocument": { "uri": uri },
+                    "position": { "line": line, "character": col },
+                }),
+                REQUEST_TIMEOUT,
+            )
+            .await
+    }
+
+    pub async fn did_open(&self, plugin: &LspPlugin, doc: &DocContext<'_>) -> Result<(), String> {
+        let _ = self.prepare_doc(plugin, doc, false).await?;
         Ok(())
     }
 
-    pub async fn did_change(
-        &self,
-        plugin: &LspPlugin,
-        path: &str,
-        language: &str,
-        content: &str,
-        project_root: Option<&str>,
-    ) -> Result<(), String> {
-        let file_path = Path::new(path);
-        let (key, client) = self
-            .get_or_spawn(plugin, file_path, project_root.map(Path::new))
-            .await?;
-        let uri = path_to_file_uri(file_path);
-        client.did_change(&uri, language, content);
-        lock_unpoisoned(&self.open_docs).insert(path.to_string(), key);
+    pub async fn did_change(&self, plugin: &LspPlugin, doc: &DocContext<'_>) -> Result<(), String> {
+        let _ = self.prepare_doc(plugin, doc, true).await?;
         Ok(())
     }
 
@@ -779,98 +802,41 @@ impl LspManager {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub async fn hover(
         &self,
         plugin: &LspPlugin,
-        path: &str,
-        language: &str,
-        content: &str,
+        doc: &DocContext<'_>,
         line: u32,
         col: u32,
-        project_root: Option<&str>,
     ) -> Result<Option<LspHover>, String> {
-        let file_path = Path::new(path);
-        let (key, client) = self
-            .get_or_spawn(plugin, file_path, project_root.map(Path::new))
-            .await?;
-        let uri = path_to_file_uri(file_path);
-        client.ensure_open(&uri, language, content);
-        lock_unpoisoned(&self.open_docs).insert(path.to_string(), key);
-
-        let result = client
-            .request(
-                "textDocument/hover",
-                json!({
-                    "textDocument": { "uri": uri },
-                    "position": { "line": line, "character": col },
-                }),
-                REQUEST_TIMEOUT,
-            )
+        let result = self
+            .position_request(plugin, doc, "textDocument/hover", line, col)
             .await?;
         Ok(parse_hover(result))
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub async fn completion(
         &self,
         plugin: &LspPlugin,
-        path: &str,
-        language: &str,
-        content: &str,
+        doc: &DocContext<'_>,
         line: u32,
         col: u32,
-        project_root: Option<&str>,
     ) -> Result<Vec<LspCompletionItem>, String> {
-        let file_path = Path::new(path);
-        let (key, client) = self
-            .get_or_spawn(plugin, file_path, project_root.map(Path::new))
-            .await?;
-        let uri = path_to_file_uri(file_path);
-        client.ensure_open(&uri, language, content);
-        lock_unpoisoned(&self.open_docs).insert(path.to_string(), key);
-
-        let result = client
-            .request(
-                "textDocument/completion",
-                json!({
-                    "textDocument": { "uri": uri },
-                    "position": { "line": line, "character": col },
-                }),
-                REQUEST_TIMEOUT,
-            )
+        let result = self
+            .position_request(plugin, doc, "textDocument/completion", line, col)
             .await?;
         Ok(parse_completions(result))
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub async fn goto_definition(
         &self,
         plugin: &LspPlugin,
-        path: &str,
-        language: &str,
-        content: &str,
+        doc: &DocContext<'_>,
         line: u32,
         col: u32,
-        project_root: Option<&str>,
     ) -> Result<Option<LspLocation>, String> {
-        let file_path = Path::new(path);
-        let (key, client) = self
-            .get_or_spawn(plugin, file_path, project_root.map(Path::new))
-            .await?;
-        let uri = path_to_file_uri(file_path);
-        client.ensure_open(&uri, language, content);
-        lock_unpoisoned(&self.open_docs).insert(path.to_string(), key);
-
-        let result = client
-            .request(
-                "textDocument/definition",
-                json!({
-                    "textDocument": { "uri": uri },
-                    "position": { "line": line, "character": col },
-                }),
-                REQUEST_TIMEOUT,
-            )
+        let result = self
+            .position_request(plugin, doc, "textDocument/definition", line, col)
             .await?;
         Ok(parse_definition(result))
     }
@@ -879,22 +845,12 @@ impl LspManager {
     pub async fn format_document(
         &self,
         plugin: &LspPlugin,
-        path: &str,
-        language: &str,
-        content: &str,
-        project_root: Option<&str>,
+        doc: &DocContext<'_>,
     ) -> Result<Option<String>, String> {
-        let file_path = Path::new(path);
-        let (key, client) = self
-            .get_or_spawn(plugin, file_path, project_root.map(Path::new))
-            .await?;
+        let (client, uri) = self.prepare_doc(plugin, doc, true).await?;
         if !client.supports_formatting {
             return Ok(None);
         }
-
-        let uri = path_to_file_uri(file_path);
-        client.did_change(&uri, language, content);
-        lock_unpoisoned(&self.open_docs).insert(path.to_string(), key);
 
         let result = client
             .request(
@@ -910,11 +866,11 @@ impl LspManager {
             )
             .await?;
         let edits = parse_text_edits(result);
-        if edits.is_empty() {
-            Ok(Some(content.to_string()))
+        Ok(Some(if edits.is_empty() {
+            doc.content.to_string()
         } else {
-            Ok(Some(apply_lsp_text_edits(content, &edits)))
-        }
+            apply_lsp_text_edits(doc.content, &edits)
+        }))
     }
 
     pub async fn shutdown_all(&self) {
@@ -1057,13 +1013,14 @@ while True:
             source_path: String::new(),
         };
 
-        let path = "/tmp/bare-mock-lsp.txt";
-        let content = "let x = 1;\n";
+        let doc = DocContext {
+            path: "/tmp/bare-mock-lsp.txt",
+            language: "plaintext",
+            content: "let x = 1;\n",
+            project_root: Some("/tmp"),
+        };
 
-        manager
-            .did_open(&plugin, path, "plaintext", content, Some("/tmp"))
-            .await
-            .expect("did_open");
+        manager.did_open(&plugin, &doc).await.expect("did_open");
 
         let diag = tokio::time::timeout(Duration::from_secs(3), diag_rx)
             .await
@@ -1073,21 +1030,21 @@ while True:
         assert_eq!(diag.diagnostics[0].message, "mock warning");
 
         let hover = manager
-            .hover(&plugin, path, "plaintext", content, 0, 1, Some("/tmp"))
+            .hover(&plugin, &doc, 0, 1)
             .await
             .expect("hover")
             .expect("hover result");
         assert_eq!(hover.contents, "mock hover");
 
         let items = manager
-            .completion(&plugin, path, "plaintext", content, 0, 1, Some("/tmp"))
+            .completion(&plugin, &doc, 0, 1)
             .await
             .expect("completion");
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].label, "hello_lsp");
 
         let loc = manager
-            .goto_definition(&plugin, path, "plaintext", content, 0, 1, Some("/tmp"))
+            .goto_definition(&plugin, &doc, 0, 1)
             .await
             .expect("definition")
             .expect("definition result");
@@ -1095,7 +1052,7 @@ while True:
         assert_eq!(loc.col, 5);
 
         let formatted = manager
-            .format_document(&plugin, path, "plaintext", content, Some("/tmp"))
+            .format_document(&plugin, &doc)
             .await
             .expect("format")
             .expect("formatted text");

@@ -3,7 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command as ProcessCommand, ExitCode, Stdio};
 
-use bare_protocol::{Endpoint, OpenTarget, client};
+use bare_protocol::{Endpoint, OpenTarget, ProjectInfo, TerminalInfo, client};
 use clap::{CommandFactory, Parser, Subcommand};
 
 #[derive(Debug, Parser)]
@@ -217,13 +217,31 @@ fn find_enclosing_app_bundle(exe: &Path) -> Option<PathBuf> {
     }
 }
 
-fn open_project_and_ensure_terminal(endpoint: &Endpoint, root: &str) -> Result<(), String> {
-    let project = client::open_project(endpoint, root).map_err(|err| err.to_string())?;
-    if project.terminal_count == 0 {
-        client::create_terminal(endpoint, &project.id, 80, 24, None)
+fn open_project_and_ensure_terminal(
+    endpoint: &Endpoint,
+    root: &str,
+) -> Result<(ProjectInfo, Option<TerminalInfo>), String> {
+    let mut project = client::open_project(endpoint, root).map_err(|err| err.to_string())?;
+    let terminal = if project.terminal_count == 0 {
+        let created = client::create_terminal(endpoint, &project.id, 80, 24, None)
             .map_err(|err| err.to_string())?;
+        project.terminal_count = 1;
+        project.active_terminal_id = Some(created.id.clone());
+        Some(created)
+    } else {
+        None
+    };
+    Ok((project, terminal))
+}
+
+fn handoff_status_label(gui_connected: bool, launched: bool) -> &'static str {
+    if gui_connected {
+        "opened in running bare window"
+    } else if launched {
+        "queued and launched bare"
+    } else {
+        "queued for next bare window"
     }
-    Ok(())
 }
 
 fn run(cli: Cli) -> Result<(), String> {
@@ -251,29 +269,15 @@ fn run(cli: Cli) -> Result<(), String> {
                 "{}",
                 serde_json::to_string(&payload).map_err(|err| err.to_string())?
             );
-        } else if let Some(ref file) = target.file_path {
-            let suffix = match (target.line, target.col) {
-                (Some(line), Some(col)) => format!(":{line}:{col}"),
-                (Some(line), None) => format!(":{line}"),
-                _ => String::new(),
-            };
-            let state = if gui_connected {
-                "opened in running bare window"
-            } else if launched {
-                "queued and launched bare"
-            } else {
-                "queued for next bare window"
-            };
-            println!("{file}{suffix} ({state})");
         } else {
-            let state = if gui_connected {
-                "opened in running bare window"
-            } else if launched {
-                "queued and launched bare"
-            } else {
-                "queued for next bare window"
+            let state = handoff_status_label(gui_connected, launched);
+            let display = match (&target.file_path, target.line, target.col) {
+                (Some(file), Some(line), Some(col)) => format!("{file}:{line}:{col}"),
+                (Some(file), Some(line), None) => format!("{file}:{line}"),
+                (Some(file), None, _) => file.clone(),
+                (None, _, _) => target.project_root.clone(),
             };
-            println!("{} ({state})", target.project_root);
+            println!("{display} ({state})");
         }
         return Ok(());
     }
@@ -338,17 +342,7 @@ fn run(cli: Cli) -> Result<(), String> {
             let root = resolved.display().to_string();
 
             client::ensure_server(&endpoint).map_err(|err| err.to_string())?;
-            let mut project =
-                client::open_project(&endpoint, &root).map_err(|err| err.to_string())?;
-            let terminal = if project.terminal_count == 0 {
-                let created = client::create_terminal(&endpoint, &project.id, 80, 24, None)
-                    .map_err(|err| err.to_string())?;
-                project.terminal_count = 1;
-                project.active_terminal_id = Some(created.id.clone());
-                Some(created)
-            } else {
-                None
-            };
+            let (project, terminal) = open_project_and_ensure_terminal(&endpoint, &root)?;
 
             if json {
                 let payload = serde_json::json!({

@@ -218,6 +218,25 @@ function toCodeMirrorDiagnostics(
   });
 }
 
+function syncDocContent(view: EditorView, content: string): void {
+  const current = view.state.doc.toString();
+  if (current === content) {
+    return;
+  }
+  const clampPos = (pos: number) => Math.min(pos, content.length);
+  const nextRanges = view.state.selection.ranges.map((range) =>
+    EditorSelection.range(clampPos(range.anchor), clampPos(range.head)),
+  );
+  view.dispatch({
+    changes: { from: 0, to: current.length, insert: content },
+    selection: EditorSelection.create(
+      nextRanges,
+      view.state.selection.mainIndex,
+    ),
+    annotations: programmaticAnnotation.of(true),
+  });
+}
+
 function posToLsp(view: EditorView, pos: number): { line: number; col: number } {
   const clamped = Math.max(0, Math.min(pos, view.state.doc.length));
   const line = view.state.doc.lineAt(clamped);
@@ -520,20 +539,7 @@ export function CodeMirrorEditor({
       annotations: programmaticAnnotation.of(true),
     });
 
-    if (view.state.doc.toString() !== content) {
-      const clampPos = (pos: number) => Math.min(pos, content.length);
-      const nextRanges = view.state.selection.ranges.map((range) =>
-        EditorSelection.range(clampPos(range.anchor), clampPos(range.head)),
-      );
-      view.dispatch({
-        changes: { from: 0, to: view.state.doc.length, insert: content },
-        selection: EditorSelection.create(
-          nextRanges,
-          view.state.selection.mainIndex,
-        ),
-        annotations: programmaticAnnotation.of(true),
-      });
-    }
+    syncDocContent(view, content);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tabId]);
 
@@ -543,22 +549,7 @@ export function CodeMirrorEditor({
     if (!view || prevTabIdRef.current !== tabId) {
       return;
     }
-    const current = view.state.doc.toString();
-    if (current === content) {
-      return;
-    }
-    const clampPos = (pos: number) => Math.min(pos, content.length);
-    const nextRanges = view.state.selection.ranges.map((range) =>
-      EditorSelection.range(clampPos(range.anchor), clampPos(range.head)),
-    );
-    view.dispatch({
-      changes: { from: 0, to: current.length, insert: content },
-      selection: EditorSelection.create(
-        nextRanges,
-        view.state.selection.mainIndex,
-      ),
-      annotations: programmaticAnnotation.of(true),
-    });
+    syncDocContent(view, content);
   }, [content, tabId]);
 
   // Reconfigure colors immediately when OS scheme or selected Theme plugin changes.

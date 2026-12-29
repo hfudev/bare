@@ -408,14 +408,6 @@
     color: var(--fg-primary);
   }
 
-  .sidebar-note {
-    margin-block-start: auto;
-    padding: 12px;
-    font-size: 11.5px;
-    color: var(--fg-muted);
-    border-block-start: 1px solid var(--border-color);
-  }
-
   .editor-empty {
     display: grid;
     place-items: center;

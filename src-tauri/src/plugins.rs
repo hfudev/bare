@@ -391,57 +391,90 @@ struct RawFormatterSection {
     timeout_ms: u64,
 }
 
-fn load_language_manifests(dir: &Path, registry: &mut PluginRegistry) {
+fn read_plugin_manifests(
+    dir: &Path,
+    kind: &str,
+    warnings: &mut Vec<String>,
+) -> Vec<(String, PathBuf, PathBuf, PluginManifest)> {
     let Ok(entries) = fs::read_dir(dir) else {
-        return;
+        return Vec::new();
     };
+    let mut manifests = Vec::new();
     for entry in entries.flatten() {
         let plugin_dir = entry.path();
-        if !plugin_dir.is_dir() {
-            continue;
-        }
         let manifest_path = plugin_dir.join("plugin.toml");
-        if !manifest_path.is_file() {
+        if !plugin_dir.is_dir() || !manifest_path.is_file() {
             continue;
         }
         let id = plugin_dir
             .file_name()
             .and_then(|s| s.to_str())
-            .unwrap_or("language")
+            .unwrap_or(kind)
             .to_string();
         let raw = match fs::read_to_string(&manifest_path) {
             Ok(raw) => raw,
             Err(err) => {
-                registry
-                    .warnings
-                    .push(format!("language {id}: failed to read plugin.toml: {err}"));
+                warnings.push(format!("{kind} {id}: failed to read plugin.toml: {err}"));
                 continue;
             }
         };
         let manifest = match toml::from_str::<PluginManifest>(&raw) {
             Ok(manifest) => manifest,
             Err(err) => {
-                registry
-                    .warnings
-                    .push(format!("language {id}: invalid plugin.toml: {err}"));
+                warnings.push(format!("{kind} {id}: invalid plugin.toml: {err}"));
                 continue;
             }
         };
+        manifests.push((id, plugin_dir, manifest_path, manifest));
+    }
+    manifests
+}
 
-        let shared_langs = normalize_list(manifest.languages, false);
-        let shared_exts = normalize_list(manifest.extensions, true);
+fn push_formatter(
+    registry: &mut PluginRegistry,
+    id: String,
+    fallback_langs: &[String],
+    fallback_exts: &[String],
+    fmt: RawFormatterSection,
+    manifest_path: &Path,
+) {
+    let languages = if fmt.languages.is_empty() {
+        fallback_langs.to_vec()
+    } else {
+        normalize_list(fmt.languages, false)
+    };
+    let extensions = if fmt.extensions.is_empty() {
+        fallback_exts.to_vec()
+    } else {
+        normalize_list(fmt.extensions, true)
+    };
+    registry.formatter_plugins.push(FormatterPlugin {
+        id,
+        languages,
+        extensions,
+        command: fmt.command,
+        args: fmt.args,
+        fix_args: fmt.fix_args,
+        timeout_ms: fmt.timeout_ms.max(1),
+        source_path: manifest_path.display().to_string(),
+    });
+}
 
-        let mut plugin_langs = shared_langs.clone();
-        let mut plugin_exts = shared_exts.clone();
+fn load_language_manifests(dir: &Path, registry: &mut PluginRegistry) {
+    for (id, plugin_dir, manifest_path, manifest) in
+        read_plugin_manifests(dir, "language", &mut registry.warnings)
+    {
+        let mut plugin_langs = normalize_list(manifest.languages, false);
+        let mut plugin_exts = normalize_list(manifest.extensions, true);
 
         if let Some(lsp) = manifest.lsp {
             let languages = if lsp.languages.is_empty() {
-                shared_langs.clone()
+                plugin_langs.clone()
             } else {
                 normalize_list(lsp.languages, false)
             };
             let extensions = if lsp.extensions.is_empty() {
-                shared_exts.clone()
+                plugin_exts.clone()
             } else {
                 normalize_list(lsp.extensions, true)
             };
@@ -453,7 +486,10 @@ fn load_language_manifests(dir: &Path, registry: &mut PluginRegistry) {
             }
             registry.lsp_plugins.push(LspPlugin {
                 id: id.clone(),
-                name: lsp.name.or_else(|| manifest.name.clone()).unwrap_or_else(|| id.clone()),
+                name: lsp
+                    .name
+                    .or_else(|| manifest.name.clone())
+                    .unwrap_or_else(|| id.clone()),
                 languages,
                 extensions,
                 command: lsp.command,
@@ -467,34 +503,21 @@ fn load_language_manifests(dir: &Path, registry: &mut PluginRegistry) {
         }
 
         if let Some(fmt) = manifest.formatter {
-            let languages = if fmt.languages.is_empty() {
-                plugin_langs.clone()
-            } else {
-                normalize_list(fmt.languages, false)
-            };
-            let extensions = if fmt.extensions.is_empty() {
-                plugin_exts.clone()
-            } else {
-                normalize_list(fmt.extensions, true)
-            };
-            registry.formatter_plugins.push(FormatterPlugin {
-                id: id.clone(),
-                languages,
-                extensions,
-                command: fmt.command,
-                args: fmt.args,
-                fix_args: fmt.fix_args,
-                timeout_ms: fmt.timeout_ms.max(1),
-                source_path: manifest_path.display().to_string(),
-            });
+            push_formatter(
+                registry,
+                id.clone(),
+                &plugin_langs,
+                &plugin_exts,
+                fmt,
+                &manifest_path,
+            );
         }
 
         if let Some(grammar_ref) = manifest.grammar {
             let rel_path = match grammar_ref {
                 RawGrammarRef::Path(path) | RawGrammarRef::Table { path } => path,
             };
-            let grammar_path = plugin_dir.join(rel_path);
-            match load_tm_grammar(&id, &plugin_langs, &plugin_exts, &grammar_path) {
+            match load_tm_grammar(&id, &plugin_langs, &plugin_exts, &plugin_dir.join(rel_path)) {
                 Ok(grammar) => registry.grammars.push(grammar),
                 Err(err) => registry
                     .warnings
@@ -505,68 +528,25 @@ fn load_language_manifests(dir: &Path, registry: &mut PluginRegistry) {
 }
 
 fn load_formatter_manifests(dir: &Path, registry: &mut PluginRegistry) {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let plugin_dir = entry.path();
-        if !plugin_dir.is_dir() {
-            continue;
-        }
-        let manifest_path = plugin_dir.join("plugin.toml");
-        if !manifest_path.is_file() {
-            continue;
-        }
-        let id = plugin_dir
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("formatter")
-            .to_string();
-        let raw = match fs::read_to_string(&manifest_path) {
-            Ok(raw) => raw,
-            Err(err) => {
-                registry
-                    .warnings
-                    .push(format!("formatter {id}: failed to read plugin.toml: {err}"));
-                continue;
-            }
-        };
-        let manifest = match toml::from_str::<PluginManifest>(&raw) {
-            Ok(manifest) => manifest,
-            Err(err) => {
-                registry
-                    .warnings
-                    .push(format!("formatter {id}: invalid plugin.toml: {err}"));
-                continue;
-            }
-        };
-
+    for (id, _plugin_dir, manifest_path, manifest) in
+        read_plugin_manifests(dir, "formatter", &mut registry.warnings)
+    {
         let Some(fmt) = manifest.formatter else {
             registry
                 .warnings
                 .push(format!("formatter {id}: missing [formatter] block"));
             continue;
         };
-        let languages = if fmt.languages.is_empty() {
-            normalize_list(manifest.languages, false)
-        } else {
-            normalize_list(fmt.languages, false)
-        };
-        let extensions = if fmt.extensions.is_empty() {
-            normalize_list(manifest.extensions, true)
-        } else {
-            normalize_list(fmt.extensions, true)
-        };
-        registry.formatter_plugins.push(FormatterPlugin {
+        let fallback_langs = normalize_list(manifest.languages, false);
+        let fallback_exts = normalize_list(manifest.extensions, true);
+        push_formatter(
+            registry,
             id,
-            languages,
-            extensions,
-            command: fmt.command,
-            args: fmt.args,
-            fix_args: fmt.fix_args,
-            timeout_ms: fmt.timeout_ms.max(1),
-            source_path: manifest_path.display().to_string(),
-        });
+            &fallback_langs,
+            &fallback_exts,
+            fmt,
+            &manifest_path,
+        );
     }
 }
 
