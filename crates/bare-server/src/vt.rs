@@ -53,6 +53,10 @@ impl Callbacks for TerminalCallbacks {
             (Some(b'>'), None, 'c', 0) => {
                 self.pending_responses.extend_from_slice(b"\x1b[>0;0;0c");
             }
+            // XTVERSION query (e.g. fish startup probe).
+            (Some(b'>'), None, 'q', 0) => {
+                self.pending_responses.extend_from_slice(b"\x1bP>|bare\x1b\\");
+            }
             // Device Status Report (DSR): terminal OK.
             (None, None, 'n', 5) => {
                 self.pending_responses.extend_from_slice(b"\x1b[0n");
@@ -353,11 +357,13 @@ mod tests {
         let mut parser =
             Parser::new_with_callbacks(rows, cols, 10, TerminalCallbacks::new("/init".into()));
 
-        parser.process(b"\x1b[c\x1b[0c\x1b[>c\x1b[>0c\x1b[5n\x1b[3;5H\x1b[6n\x1b[?6n");
+        parser.process(
+            b"\x1b[c\x1b[0c\x1b[>c\x1b[>0c\x1b[>q\x1b[>0q\x1b[5n\x1b[3;5H\x1b[6n\x1b[?6n",
+        );
         let replies = parser.callbacks_mut().take_responses();
         assert_eq!(
             String::from_utf8(replies).expect("valid utf-8 replies"),
-            "\x1b[?1;2c\x1b[?1;2c\x1b[>0;0;0c\x1b[>0;0;0c\x1b[0n\x1b[3;5R\x1b[?3;5R"
+            "\x1b[?1;2c\x1b[?1;2c\x1b[>0;0;0c\x1b[>0;0;0c\x1bP>|bare\x1b\\\x1bP>|bare\x1b\\\x1b[0n\x1b[3;5R\x1b[?3;5R"
         );
         assert!(parser.callbacks_mut().take_responses().is_empty());
     }

@@ -280,6 +280,53 @@ fn answers_vt_device_attribute_queries_over_pty() {
 }
 
 #[test]
+fn sanitizes_locale_and_term_program_env_in_pty() {
+    let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    let socket_path = PathBuf::from(format!("/tmp/bare-env-{pid}-{id}.sock"));
+    let proj_dir = PathBuf::from(format!("/tmp/bare-env-proj-{pid}-{id}"));
+    let _ = fs::remove_file(&socket_path);
+    let _ = fs::remove_file(format!("{}.projects.json", socket_path.display()));
+    let _ = fs::remove_dir_all(&proj_dir);
+    fs::create_dir_all(&proj_dir).expect("create env project dir");
+
+    let endpoint = Endpoint::from_path(&socket_path).expect("short temp socket endpoint");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_bare-server"))
+        .env(SOCKET_ENV_VAR, &socket_path)
+        .env("LANG", "")
+        .env("LC_CTYPE", "UTF-8")
+        .env("TERM_PROGRAM", "other-term")
+        .env("TERM_PROGRAM_VERSION", "9.9.9")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn bare-server");
+
+    wait_for_ping(&endpoint, &mut child);
+    let mut env = TestEnv {
+        socket_path,
+        proj_a: proj_dir.clone(),
+        proj_b: proj_dir,
+        endpoint,
+        child: Some(child),
+    };
+
+    let (_proj, term) = open_and_spawn(&env.endpoint, &env.proj_a);
+    client::send_terminal_input(
+        &env.endpoint,
+        &term,
+        "sh -c 'printf \"ENV:%s|%s|%s|%s\\n\" \"$TERM_PROGRAM\" \"${TERM_PROGRAM_VERSION:-none}\" \"$LANG\" \"${LC_CTYPE:-unset}\"'\n",
+    )
+    .expect("probe pty env");
+
+    let snap = wait_for_output(&env.endpoint, &term, "ENV:bare|none|en_US.UTF-8|unset");
+    assert!(snapshot_text(&snap).contains("ENV:bare|none|en_US.UTF-8|unset"));
+
+    env.shutdown();
+}
+
+#[test]
 fn hands_off_open_targets_to_live_and_queued_gui_subscribers() {
     let mut env = TestEnv::start();
     let queued = OpenTarget {

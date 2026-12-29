@@ -71,8 +71,7 @@ impl TerminalSession {
 
         let mut cmd = shell_command();
         cmd.cwd(cwd);
-        cmd.env("TERM", "xterm-256color");
-        cmd.env("COLORTERM", "truecolor");
+        configure_shell_env(&mut cmd);
 
         let mut child = pair
             .slave
@@ -319,6 +318,20 @@ fn clamp_size(cols: u16, rows: u16) -> (NonZeroU16, NonZeroU16) {
         NonZeroU16::new(cols).expect("clamped cols is non-zero"),
         NonZeroU16::new(rows).expect("clamped rows is non-zero"),
     )
+}
+
+fn configure_shell_env(cmd: &mut CommandBuilder) {
+    cmd.env("TERM", "xterm-256color");
+    cmd.env("COLORTERM", "truecolor");
+    cmd.env("TERM_PROGRAM", "bare");
+    cmd.env_remove("TERM_PROGRAM_VERSION");
+
+    if env::var_os("LANG").is_none_or(|val| val.is_empty()) {
+        cmd.env("LANG", "en_US.UTF-8");
+    }
+    if env::var_os("LC_CTYPE").is_some_and(|val| val == "UTF-8") {
+        cmd.env_remove("LC_CTYPE");
+    }
 }
 
 fn shell_command() -> CommandBuilder {
