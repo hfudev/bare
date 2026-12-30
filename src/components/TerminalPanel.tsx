@@ -47,6 +47,12 @@ export function TerminalPanel({
   const panelRef = useRef<HTMLElement>(null);
   const onCreateTerminalRef = useRef(onCreateTerminal);
   onCreateTerminalRef.current = onCreateTerminal;
+  const onSelectTerminalRef = useRef(onSelectTerminal);
+  onSelectTerminalRef.current = onSelectTerminal;
+  const terminalsRef = useRef(terminals);
+  terminalsRef.current = terminals;
+  const activeTerminalIdRef = useRef(activeTerminalId);
+  activeTerminalIdRef.current = activeTerminalId;
   const hasProjectRef = useRef(Boolean(projectName));
   hasProjectRef.current = Boolean(projectName);
 
@@ -64,6 +70,22 @@ export function TerminalPanel({
           onCreateTerminalRef.current();
           dispatchGlobalCommand("focus-terminal");
         }
+        return;
+      }
+      if (command === "prev-tab" || command === "next-tab") {
+        event.preventDefault();
+        const list = terminalsRef.current;
+        if (list.length <= 1) {
+          return;
+        }
+        const currentIdx = list.findIndex(
+          (item) => item.id === activeTerminalIdRef.current,
+        );
+        const delta = command === "prev-tab" ? -1 : 1;
+        const nextIdx =
+          currentIdx < 0 ? 0 : (currentIdx + delta + list.length) % list.length;
+        onSelectTerminalRef.current(list[nextIdx].id);
+        dispatchGlobalCommand("focus-terminal");
       }
     };
 

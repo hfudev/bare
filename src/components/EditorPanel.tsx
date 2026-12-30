@@ -1,4 +1,4 @@
-import { type MutableRefObject, useEffect, useState } from "react";
+import { type MutableRefObject, useEffect, useRef, useState } from "react";
 
 import {
   basename,
@@ -44,10 +44,14 @@ interface EditorPanelProps {
   jumpTarget: JumpTarget | null;
   currentCursorRef: MutableRefObject<LspLocation | null>;
   notice: string | null;
+  sidebarOpen: boolean;
+  onToggleSidebar: () => void;
   terminalOpen: boolean;
   onToggleTerminal: () => void;
   onSelectTab: (path: string) => void;
   onCloseTab: (path: string) => void;
+  onCloseOtherTabs: (path: string) => void;
+  onCloseSavedTabs: () => void;
   onChangeContent: (path: string, nextContent: string) => void;
   onSaveTab: (path: string) => void;
   onSelectTheme: (themeId: string | null) => void;
@@ -89,10 +93,14 @@ export function EditorPanel({
   jumpTarget,
   currentCursorRef,
   notice,
+  sidebarOpen,
+  onToggleSidebar,
   terminalOpen,
   onToggleTerminal,
   onSelectTab,
   onCloseTab,
+  onCloseOtherTabs,
+  onCloseSavedTabs,
   onChangeContent,
   onSaveTab,
   onSelectTheme,
@@ -111,8 +119,46 @@ export function EditorPanel({
     line: 1,
     col: 1,
   });
+  const [tabMenu, setTabMenu] = useState<{
+    x: number;
+    y: number;
+    tab: EditorTab;
+  } | null>(null);
+  const tabMenuRef = useRef<HTMLDivElement>(null);
   const callHierarchy =
     lspPanel?.kind === "call-hierarchy" ? lspPanel.data : null;
+
+  useEffect(() => {
+    if (!tabMenu) {
+      return;
+    }
+    const close = () => setTabMenu(null);
+    const onPointerDown = (event: PointerEvent) => {
+      if (
+        tabMenuRef.current &&
+        event.target instanceof Node &&
+        tabMenuRef.current.contains(event.target)
+      ) {
+        return;
+      }
+      close();
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        close();
+      }
+    };
+    window.addEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("blur", close);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("blur", close);
+    };
+  }, [tabMenu]);
 
   // Default to whichever side has entries when a new call hierarchy opens.
   useEffect(() => {
@@ -153,6 +199,17 @@ export function EditorPanel({
     <main className="editor-pane" aria-label="Editor">
       <div className="editor-tabbar">
         <div className="editor-tabs" role="tablist" aria-label="Open files">
+          <button
+            type="button"
+            className={
+              sidebarOpen ? "mini-button mini-button--accent" : "mini-button"
+            }
+            aria-pressed={sidebarOpen}
+            onClick={onToggleSidebar}
+            title="Toggle sidebar"
+          >
+            Sidebar
+          </button>
           {tabs.map((tab) => {
             const isActive = tab.path === activePath;
             return (
@@ -161,6 +218,18 @@ export function EditorPanel({
                 className={
                   isActive ? "editor-tab editor-tab--active" : "editor-tab"
                 }
+                onContextMenu={(event) => {
+                  event.preventDefault();
+                  const x = Math.max(
+                    8,
+                    Math.min(event.clientX, window.innerWidth - 208),
+                  );
+                  const y = Math.max(
+                    8,
+                    Math.min(event.clientY, window.innerHeight - 160),
+                  );
+                  setTabMenu({ x, y, tab });
+                }}
               >
                 <button
                   type="button"
@@ -305,6 +374,10 @@ export function EditorPanel({
                 <code>{modSymbol}S</code> Format &amp; save
               </li>
               <li>
+                <code>{modSymbol}Alt+←/→</code> Switch tab ·{" "}
+                <code>{modSymbol}Shift+T</code> Reopen closed tab
+              </li>
+              <li>
                 <code>{modSymbol}B</code> / <code>{modSymbol}Click</code>{" "}
                 Definition · <code>{modSymbol}Shift+B</code> Implementation
               </li>
@@ -444,6 +517,69 @@ export function EditorPanel({
             )}
           </div>
         </section>
+      ) : null}
+
+      {tabMenu ? (
+        <div
+          ref={tabMenuRef}
+          className="editor-context-menu"
+          role="menu"
+          style={{ left: `${tabMenu.x}px`, top: `${tabMenu.y}px` }}
+        >
+          <button
+            type="button"
+            role="menuitem"
+            className="editor-context-item"
+            onClick={() => {
+              const targetPath = tabMenu.tab.path;
+              setTabMenu(null);
+              onCloseTab(targetPath);
+            }}
+          >
+            <span>Close</span>
+            <span className="editor-context-shortcut">{modSymbol}W</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className="editor-context-item"
+            disabled={tabs.length <= 1}
+            onClick={() => {
+              const targetPath = tabMenu.tab.path;
+              setTabMenu(null);
+              onCloseOtherTabs(targetPath);
+            }}
+          >
+            <span>Close Others</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className="editor-context-item"
+            disabled={!tabs.some((tab) => !tab.dirty)}
+            onClick={() => {
+              setTabMenu(null);
+              onCloseSavedTabs();
+            }}
+          >
+            <span>Close Saved</span>
+          </button>
+          <div className="editor-context-sep" role="separator" />
+          <button
+            type="button"
+            role="menuitem"
+            className="editor-context-item"
+            onClick={() => {
+              const rel = tabMenu.tab.relPath;
+              setTabMenu(null);
+              if (navigator.clipboard?.writeText) {
+                void navigator.clipboard.writeText(rel).catch(() => {});
+              }
+            }}
+          >
+            <span>Copy Relative Path</span>
+          </button>
+        </div>
       ) : null}
     </main>
   );

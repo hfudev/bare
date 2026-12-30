@@ -1,6 +1,7 @@
 import { type FormEvent, useEffect, useId, useRef, useState } from "react";
 
 import { isMacPlatform, type ProjectInfo } from "../lib/bareApi";
+import { COMMAND_EVENT, type PaneCommand } from "../lib/keymaps";
 import { FileTree } from "./FileTree";
 import { ProjectSearch } from "./ProjectSearch";
 
@@ -58,9 +59,34 @@ export function ProjectSidebar({
   onOpenMatch,
 }: ProjectSidebarProps) {
   const [pathDraft, setPathDraft] = useState("");
+  const sidebarRef = useRef<HTMLElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const sidebarModeRef = useRef(sidebarMode);
+  sidebarModeRef.current = sidebarMode;
+  const onSidebarModeChangeRef = useRef(onSidebarModeChange);
+  onSidebarModeChangeRef.current = onSidebarModeChange;
   const inputId = useId();
   const modSymbol = isMacPlatform() ? "⌘" : "Ctrl+";
+
+  useEffect(() => {
+    const sidebar = sidebarRef.current;
+    if (!sidebar) {
+      return;
+    }
+    const onLocalCommand = (event: Event) => {
+      const command = (event as CustomEvent<PaneCommand>).detail;
+      if (command === "prev-tab" || command === "next-tab") {
+        event.preventDefault();
+        const nextMode: SidebarMode =
+          sidebarModeRef.current === "files" ? "search" : "files";
+        onSidebarModeChangeRef.current(nextMode);
+      }
+    };
+    sidebar.addEventListener(COMMAND_EVENT, onLocalCommand);
+    return () => {
+      sidebar.removeEventListener(COMMAND_EVENT, onLocalCommand);
+    };
+  }, []);
 
   useEffect(() => {
     if (pathFormOpen) {
@@ -81,7 +107,12 @@ export function ProjectSidebar({
   };
 
   return (
-    <aside className="sidebar" aria-label="Workspace Sidebar">
+    <aside
+      ref={sidebarRef}
+      tabIndex={-1}
+      className="sidebar"
+      aria-label="Workspace Sidebar"
+    >
       <div className="project-section">
         <div className="pane-header">
           <span className="pane-title">Projects</span>

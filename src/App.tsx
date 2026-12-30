@@ -81,6 +81,8 @@ const EMPTY_EDITOR_STATE: ProjectEditorState = {
 };
 
 const LAYOUT_STORAGE_KEY = "bare.layout.v1";
+const TABS_STORAGE_KEY = "bare.tabs.v1";
+const MAX_CLOSED_TABS = 30;
 const DEFAULT_SIDEBAR_WIDTH = 264;
 const MIN_SIDEBAR_WIDTH = 160;
 const MAX_SIDEBAR_WIDTH = 600;
@@ -116,9 +118,31 @@ function pushJumpEntry(stack: LspLocation[], location: LspLocation): void {
 
 interface LayoutState {
   sidebarWidth: number;
+  sidebarOpen: boolean;
   terminalHeight: number;
   terminalOpen: boolean;
   fontSize: number;
+}
+
+interface PersistedProjectTabs {
+  paths: string[];
+  activePath: string | null;
+}
+
+function loadPersistedTabs(): Record<string, PersistedProjectTabs> {
+  try {
+    const raw = window.localStorage.getItem(TABS_STORAGE_KEY);
+    if (!raw) {
+      return {};
+    }
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object") {
+      return {};
+    }
+    return parsed as Record<string, PersistedProjectTabs>;
+  } catch {
+    return {};
+  }
 }
 
 function clamp(value: number, min: number, max: number): number {
@@ -128,6 +152,7 @@ function clamp(value: number, min: number, max: number): number {
 function loadLayoutState(): LayoutState {
   const defaults: LayoutState = {
     sidebarWidth: DEFAULT_SIDEBAR_WIDTH,
+    sidebarOpen: true,
     terminalHeight: DEFAULT_TERMINAL_HEIGHT,
     terminalOpen: true,
     fontSize: DEFAULT_FONT_SIZE,
@@ -144,6 +169,10 @@ function loadLayoutState(): LayoutState {
         Number.isFinite(parsed.sidebarWidth)
           ? clamp(parsed.sidebarWidth, MIN_SIDEBAR_WIDTH, MAX_SIDEBAR_WIDTH)
           : defaults.sidebarWidth,
+      sidebarOpen:
+        typeof parsed.sidebarOpen === "boolean"
+          ? parsed.sidebarOpen
+          : defaults.sidebarOpen,
       terminalHeight:
         typeof parsed.terminalHeight === "number" &&
         Number.isFinite(parsed.terminalHeight)
@@ -227,6 +256,7 @@ export function App() {
   const [pluginsOpen, setPluginsOpen] = useState(false);
   const [initialLayout] = useState<LayoutState>(loadLayoutState);
   const [sidebarWidth, setSidebarWidth] = useState(initialLayout.sidebarWidth);
+  const [sidebarOpen, setSidebarOpen] = useState(initialLayout.sidebarOpen);
   const [terminalHeight, setTerminalHeight] = useState(
     initialLayout.terminalHeight,
   );
@@ -281,6 +311,8 @@ export function App() {
   const jumpNonceRef = useRef(0);
   const currentCursorRef = useRef<LspLocation | null>(null);
   const jumpHistoryRef = useRef<Record<string, JumpHistoryStack>>({});
+  const closedTabsRef = useRef<Record<string, string[]>>({});
+  const restoredProjectsRef = useRef<Set<string>>(new Set());
   const inputQueueRef = useRef<{
     inFlight: boolean;
     pending: Array<{ terminalId: string; data: string }>;
@@ -315,6 +347,7 @@ export function App() {
     try {
       const payload: LayoutState = {
         sidebarWidth,
+        sidebarOpen,
         terminalHeight,
         terminalOpen,
         fontSize,
@@ -323,7 +356,44 @@ export function App() {
     } catch {
       // Ignore storage quota/availability errors.
     }
-  }, [fontSize, sidebarWidth, terminalHeight, terminalOpen]);
+  }, [fontSize, sidebarOpen, sidebarWidth, terminalHeight, terminalOpen]);
+
+  // Persist open editor tab paths per project root so restart restores them.
+  useEffect(() => {
+    if (projects.length === 0) {
+      return;
+    }
+    try {
+      const persisted = loadPersistedTabs();
+      for (const project of projects) {
+        const state = editorByProject[project.id];
+        if (!state) {
+          continue;
+        }
+        persisted[project.root_path] = {
+          paths: state.tabs.map((tab) => tab.path),
+          activePath: state.activePath,
+        };
+      }
+      window.localStorage.setItem(TABS_STORAGE_KEY, JSON.stringify(persisted));
+    } catch {
+      // Ignore storage errors.
+    }
+  }, [editorByProject, projects]);
+
+  // Warn before closing the window when any tab has unsaved changes.
+  useEffect(() => {
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      const hasDirty = Object.values(editorByProjectRef.current).some((state) =>
+        state.tabs.some((tab) => tab.dirty),
+      );
+      if (hasDirty) {
+        event.preventDefault();
+      }
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, []);
 
   const endResizeDrag = useCallback(() => {
     dragRef.current = null;
@@ -523,6 +593,57 @@ export function App() {
       }
 
       setActiveProjectId(project.id);
+      if (!restoredProjectsRef.current.has(project.id)) {
+        restoredProjectsRef.current.add(project.id);
+        const saved = loadPersistedTabs()[project.root_path];
+        if (saved && saved.paths.length > 0) {
+          void (async () => {
+            const loadedTabs: EditorTab[] = [];
+            for (const filePath of saved.paths) {
+              try {
+                const read = await readFileText(filePath);
+                const lang = detectLanguageId(read.path);
+                loadedTabs.push({
+                  path: read.path,
+                  name: basename(read.path),
+                  relPath: relativePathFrom(project.root_path, read.path),
+                  language: lang,
+                  content: read.content,
+                  savedContent: read.content,
+                  version: 1,
+                  dirty: false,
+                  saving: false,
+                });
+                void lspDidOpen(
+                  read.path,
+                  lang,
+                  read.content,
+                  project.root_path,
+                ).catch(() => {});
+              } catch {
+                // Skip deleted or unreadable files during restore.
+              }
+            }
+            if (loadedTabs.length === 0) {
+              return;
+            }
+            updateProjectEditor(project.id, (state) => {
+              const existingPaths = new Set(state.tabs.map((t) => t.path));
+              const merged = [
+                ...loadedTabs.filter((t) => !existingPaths.has(t.path)),
+                ...state.tabs,
+              ];
+              const preferredActive =
+                state.activePath ??
+                (saved.activePath &&
+                merged.some((t) => t.path === saved.activePath)
+                  ? saved.activePath
+                  : merged[0].path);
+              return { tabs: merged, activePath: preferredActive };
+            });
+          })();
+        }
+      }
       const list = await listTerminals(project.id);
       if (selectionVersionRef.current !== version) {
         return;
@@ -536,7 +657,7 @@ export function App() {
         null;
       await activateTerminal(project.id, preferred, 0);
     },
-    [activateTerminal],
+    [activateTerminal, updateProjectEditor],
   );
 
   // Subscribe once to Tauri snapshot events and keep metadata aligned with the active terminal.
@@ -779,33 +900,139 @@ export function App() {
     [updateProjectEditor],
   );
 
+  const pushClosedTab = useCallback((projectId: string, path: string) => {
+    const stack = closedTabsRef.current[projectId] ?? [];
+    const next = stack.filter((item) => item !== path);
+    next.push(path);
+    if (next.length > MAX_CLOSED_TABS) {
+      next.shift();
+    }
+    closedTabsRef.current[projectId] = next;
+  }, []);
+
+  const disposeTabLsp = useCallback((path: string) => {
+    const pendingTimer = lspChangeTimersRef.current.get(path);
+    if (pendingTimer !== undefined) {
+      window.clearTimeout(pendingTimer);
+      lspChangeTimersRef.current.delete(path);
+    }
+    void lspDidClose(path).catch(() => {});
+  }, []);
+
   const handleCloseTab = useCallback(
     (path: string) => {
       const projectId = activeProjectIdRef.current;
       if (!projectId) {
         return;
       }
-      const pendingTimer = lspChangeTimersRef.current.get(path);
-      if (pendingTimer !== undefined) {
-        window.clearTimeout(pendingTimer);
-        lspChangeTimersRef.current.delete(path);
+      const state = editorByProjectRef.current[projectId] ?? EMPTY_EDITOR_STATE;
+      const target = state.tabs.find((tab) => tab.path === path);
+      if (!target) {
+        return;
       }
-      void lspDidClose(path).catch(() => {});
-      updateProjectEditor(projectId, (state) => {
-        const idx = state.tabs.findIndex((tab) => tab.path === path);
+      if (
+        target.dirty &&
+        !window.confirm(`"${target.name}" has unsaved changes. Close without saving?`)
+      ) {
+        return;
+      }
+      pushClosedTab(projectId, path);
+      disposeTabLsp(path);
+      updateProjectEditor(projectId, (prev) => {
+        const idx = prev.tabs.findIndex((tab) => tab.path === path);
         if (idx < 0) {
-          return state;
+          return prev;
         }
-        const remaining = state.tabs.filter((tab) => tab.path !== path);
-        let nextActive = state.activePath;
-        if (state.activePath === path) {
+        const remaining = prev.tabs.filter((tab) => tab.path !== path);
+        let nextActive = prev.activePath;
+        if (prev.activePath === path) {
           nextActive = remaining[idx]?.path ?? remaining[idx - 1]?.path ?? null;
         }
         return { tabs: remaining, activePath: nextActive };
       });
     },
-    [updateProjectEditor],
+    [disposeTabLsp, pushClosedTab, updateProjectEditor],
   );
+
+  const handleCloseOtherTabs = useCallback(
+    (keepPath: string) => {
+      const projectId = activeProjectIdRef.current;
+      if (!projectId) {
+        return;
+      }
+      const state = editorByProjectRef.current[projectId] ?? EMPTY_EDITOR_STATE;
+      const closing = state.tabs.filter((tab) => tab.path !== keepPath);
+      if (closing.length === 0) {
+        return;
+      }
+      const dirtyCount = closing.filter((tab) => tab.dirty).length;
+      if (
+        dirtyCount > 0 &&
+        !window.confirm(
+          `${dirtyCount} other tab(s) have unsaved changes. Close them without saving?`,
+        )
+      ) {
+        return;
+      }
+      for (const tab of closing) {
+        pushClosedTab(projectId, tab.path);
+        disposeTabLsp(tab.path);
+      }
+      updateProjectEditor(projectId, (prev) => ({
+        tabs: prev.tabs.filter((tab) => tab.path === keepPath),
+        activePath: keepPath,
+      }));
+    },
+    [disposeTabLsp, pushClosedTab, updateProjectEditor],
+  );
+
+  const handleCloseSavedTabs = useCallback(() => {
+    const projectId = activeProjectIdRef.current;
+    if (!projectId) {
+      return;
+    }
+    const state = editorByProjectRef.current[projectId] ?? EMPTY_EDITOR_STATE;
+    const closing = state.tabs.filter((tab) => !tab.dirty);
+    if (closing.length === 0) {
+      return;
+    }
+    for (const tab of closing) {
+      pushClosedTab(projectId, tab.path);
+      disposeTabLsp(tab.path);
+    }
+    updateProjectEditor(projectId, (prev) => {
+      const remaining = prev.tabs.filter((tab) => tab.dirty);
+      const activeKept =
+        prev.activePath && remaining.some((tab) => tab.path === prev.activePath);
+      return {
+        tabs: remaining,
+        activePath: activeKept ? prev.activePath : (remaining[0]?.path ?? null),
+      };
+    });
+  }, [disposeTabLsp, pushClosedTab, updateProjectEditor]);
+
+  const handleReopenClosedTab = useCallback(() => {
+    const projectId = activeProjectIdRef.current;
+    if (!projectId) {
+      return;
+    }
+    const stack = closedTabsRef.current[projectId];
+    if (!stack || stack.length === 0) {
+      return;
+    }
+    const openPaths = new Set(
+      (editorByProjectRef.current[projectId] ?? EMPTY_EDITOR_STATE).tabs.map(
+        (tab) => tab.path,
+      ),
+    );
+    while (stack.length > 0) {
+      const candidate = stack.pop()!;
+      if (!openPaths.has(candidate)) {
+        void handleOpenFile(candidate);
+        return;
+      }
+    }
+  }, [handleOpenFile]);
 
   const handleChangeTabContent = useCallback(
     (path: string, nextContent: string) => {
@@ -1225,12 +1452,24 @@ export function App() {
 
   const handleCloseProject = useCallback(
     async (projectId: string) => {
+      const closingTabs =
+        editorByProjectRef.current[projectId]?.tabs ?? [];
+      const dirtyCount = closingTabs.filter((tab) => tab.dirty).length;
+      if (dirtyCount > 0) {
+        const project = projectsRef.current.find((item) => item.id === projectId);
+        const name = project?.name ?? "project";
+        if (
+          !window.confirm(
+            `Project "${name}" has ${dirtyCount} unsaved file(s). Close anyway?`,
+          )
+        ) {
+          return;
+        }
+      }
       setBusy(true);
       setError(null);
       try {
         await closeProject(projectId, true);
-        const closingTabs =
-          editorByProjectRef.current[projectId]?.tabs ?? [];
         for (const tab of closingTabs) {
           void lspDidClose(tab.path).catch(() => {});
         }
@@ -1240,6 +1479,8 @@ export function App() {
           return next;
         });
         delete jumpHistoryRef.current[projectId];
+        delete closedTabsRef.current[projectId];
+        restoredProjectsRef.current.delete(projectId);
         if (projectId === activeProjectId) {
           setLspPanel(null);
         }
@@ -1442,6 +1683,33 @@ export function App() {
           }
           break;
         }
+        case "reopen-tab":
+          handleReopenClosedTab();
+          break;
+        case "prev-tab":
+        case "next-tab": {
+          if (dispatchFocusedCommand(action)) {
+            return;
+          }
+          const pid = activeProjectIdRef.current;
+          if (!pid) {
+            return;
+          }
+          const state = editorByProjectRef.current[pid] ?? EMPTY_EDITOR_STATE;
+          if (state.tabs.length <= 1) {
+            return;
+          }
+          const currentIdx = state.tabs.findIndex(
+            (tab) => tab.path === state.activePath,
+          );
+          const delta = action === "prev-tab" ? -1 : 1;
+          const nextIdx =
+            currentIdx < 0
+              ? 0
+              : (currentIdx + delta + state.tabs.length) % state.tabs.length;
+          handleSelectTab(state.tabs[nextIdx].path);
+          break;
+        }
         case "select-all": {
           if (dispatchFocusedCommand("select-all")) {
             return;
@@ -1508,8 +1776,10 @@ export function App() {
       handleNavigateHistory,
       handleOpenPicker,
       handleOpenSettings,
+      handleReopenClosedTab,
       handleSaveTab,
       handleSelectProject,
+      handleSelectTab,
       handleSelectTerminal,
       handleToggleTerminal,
     ],
@@ -1593,56 +1863,60 @@ export function App() {
         className="workspace-grid"
         style={{ "--sidebar-width": `${sidebarWidth}px` } as CSSProperties}
       >
-        <ProjectSidebar
-          projects={projects}
-          activeProjectId={activeProjectId}
-          activeProjectRoot={activeProject?.root_path ?? null}
-          activeFilePath={activeEditorState.activePath}
-          sidebarMode={sidebarMode}
-          searchFocusSeq={searchFocusSeq}
-          pathFormOpen={pathFormOpen}
-          busy={busy}
-          onSelectProject={(id) => void handleSelectProject(id)}
-          onOpenPicker={() => void handleOpenPicker()}
-          onTogglePathForm={setPathFormOpen}
-          onOpenPath={handleOpenPath}
-          onCloseProject={(id) => void handleCloseProject(id)}
-          onSidebarModeChange={(mode) => {
-            setSidebarMode(mode);
-            if (mode === "search") {
-              setSearchFocusSeq((seq) => seq + 1);
-            }
-          }}
-          onOpenFile={(absPath, relPath) => void handleOpenFile(absPath, relPath)}
-          onPathRenamed={handlePathRenamed}
-          onPathDeleted={handlePathDeleted}
-          onOpenMatch={(absPath, relPath, line, col) => {
-            recordJumpOrigin({ path: absPath, line, col });
-            void handleOpenFile(absPath, relPath, { line, col });
-          }}
-        />
+        {sidebarOpen ? (
+          <>
+            <ProjectSidebar
+              projects={projects}
+              activeProjectId={activeProjectId}
+              activeProjectRoot={activeProject?.root_path ?? null}
+              activeFilePath={activeEditorState.activePath}
+              sidebarMode={sidebarMode}
+              searchFocusSeq={searchFocusSeq}
+              pathFormOpen={pathFormOpen}
+              busy={busy}
+              onSelectProject={(id) => void handleSelectProject(id)}
+              onOpenPicker={() => void handleOpenPicker()}
+              onTogglePathForm={setPathFormOpen}
+              onOpenPath={handleOpenPath}
+              onCloseProject={(id) => void handleCloseProject(id)}
+              onSidebarModeChange={(mode) => {
+                setSidebarMode(mode);
+                if (mode === "search") {
+                  setSearchFocusSeq((seq) => seq + 1);
+                }
+              }}
+              onOpenFile={(absPath, relPath) => void handleOpenFile(absPath, relPath)}
+              onPathRenamed={handlePathRenamed}
+              onPathDeleted={handlePathDeleted}
+              onOpenMatch={(absPath, relPath, line, col) => {
+                recordJumpOrigin({ path: absPath, line, col });
+                void handleOpenFile(absPath, relPath, { line, col });
+              }}
+            />
 
-        <div
-          role="separator"
-          aria-orientation="vertical"
-          aria-label="Resize sidebar"
-          aria-valuemin={MIN_SIDEBAR_WIDTH}
-          aria-valuemax={MAX_SIDEBAR_WIDTH}
-          aria-valuenow={sidebarWidth}
-          tabIndex={0}
-          className={
-            draggingAxis === "sidebar"
-              ? "split-handle split-handle--vertical split-handle--dragging"
-              : "split-handle split-handle--vertical"
-          }
-          onPointerDown={handleSidebarResizeStart}
-          onPointerMove={handleSidebarResizeMove}
-          onPointerUp={endResizeDrag}
-          onPointerCancel={endResizeDrag}
-          onLostPointerCapture={endResizeDrag}
-          onDoubleClick={() => setSidebarWidth(DEFAULT_SIDEBAR_WIDTH)}
-          onKeyDown={handleSidebarResizeKeyDown}
-        />
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="Resize sidebar"
+              aria-valuemin={MIN_SIDEBAR_WIDTH}
+              aria-valuemax={MAX_SIDEBAR_WIDTH}
+              aria-valuenow={sidebarWidth}
+              tabIndex={0}
+              className={
+                draggingAxis === "sidebar"
+                  ? "split-handle split-handle--vertical split-handle--dragging"
+                  : "split-handle split-handle--vertical"
+              }
+              onPointerDown={handleSidebarResizeStart}
+              onPointerMove={handleSidebarResizeMove}
+              onPointerUp={endResizeDrag}
+              onPointerCancel={endResizeDrag}
+              onLostPointerCapture={endResizeDrag}
+              onDoubleClick={() => setSidebarWidth(DEFAULT_SIDEBAR_WIDTH)}
+              onKeyDown={handleSidebarResizeKeyDown}
+            />
+          </>
+        ) : null}
 
         <div
           ref={mainColumnRef}
@@ -1663,10 +1937,14 @@ export function App() {
             jumpTarget={jumpTarget}
             currentCursorRef={currentCursorRef}
             notice={editorNotice}
+            sidebarOpen={sidebarOpen}
+            onToggleSidebar={() => setSidebarOpen((prev) => !prev)}
             terminalOpen={terminalOpen}
             onToggleTerminal={handleToggleTerminal}
             onSelectTab={handleSelectTab}
             onCloseTab={handleCloseTab}
+            onCloseOtherTabs={handleCloseOtherTabs}
+            onCloseSavedTabs={handleCloseSavedTabs}
             onChangeContent={handleChangeTabContent}
             onSaveTab={(path) => void handleSaveTab(path)}
             onSelectTheme={(id) => void handleSelectTheme(id)}

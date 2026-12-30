@@ -4,7 +4,9 @@ export type PaneCommand =
   | "select-all"
   | "focus-terminal"
   | "focus-editor"
-  | "new-terminal";
+  | "new-terminal"
+  | "prev-tab"
+  | "next-tab";
 
 export type AppAction =
   | "settings"
@@ -12,6 +14,9 @@ export type AppAction =
   | "quick-open"
   | "save"
   | "close-tab"
+  | "reopen-tab"
+  | "prev-tab"
+  | "next-tab"
   | "select-all"
   | "search-project"
   | "toggle-terminal"
@@ -51,6 +56,7 @@ export const APP_SHORTCUTS: readonly ShortcutBinding[] = [
   { key: "s", action: "save" },
   { key: "w", action: "close-tab" },
   { key: "t", action: "new-terminal" },
+  { key: "t", shift: true, action: "reopen-tab" },
   { key: "arrowup", action: "prev-project" },
   { key: "arrowdown", action: "next-project" },
   { key: "[", action: "navigate-back" },
@@ -80,7 +86,20 @@ export function matchAppShortcut(
 
   const modHeld = isMac ? event.metaKey : event.ctrlKey;
   const otherModHeld = isMac ? event.ctrlKey : event.metaKey;
-  if (!modHeld || otherModHeld || event.altKey) {
+  if (!modHeld || otherModHeld) {
+    return null;
+  }
+
+  if (event.altKey && !event.shiftKey) {
+    if (event.key === "ArrowLeft") {
+      return "prev-tab";
+    }
+    if (event.key === "ArrowRight") {
+      return "next-tab";
+    }
+    return null;
+  }
+  if (event.altKey) {
     return null;
   }
 
