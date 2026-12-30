@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react";
+import { type MutableRefObject, useEffect, useState } from "react";
 
 import {
+  basename,
   isMacPlatform,
   type LspCallHierarchy,
   type LspLocation,
@@ -20,6 +21,15 @@ export interface EditorTab {
   saving: boolean;
 }
 
+export type LspPanelState =
+  | { kind: "call-hierarchy"; data: LspCallHierarchy }
+  | {
+      kind: "locations";
+      title: string;
+      symbol: string;
+      locations: LspLocation[];
+    };
+
 interface EditorPanelProps {
   projectName: string | null;
   projectRoot: string | null;
@@ -28,8 +38,9 @@ interface EditorPanelProps {
   themes: ThemePlugin[];
   selectedThemeId: string | null;
   activeTheme: ThemePlugin | null;
-  callHierarchy: LspCallHierarchy | null;
+  lspPanel: LspPanelState | null;
   jumpTarget: JumpTarget | null;
+  currentCursorRef: MutableRefObject<LspLocation | null>;
   notice: string | null;
   terminalOpen: boolean;
   onToggleTerminal: () => void;
@@ -40,8 +51,14 @@ interface EditorPanelProps {
   onSelectTheme: (themeId: string | null) => void;
   onOpenPlugins: () => void;
   onGotoLocation: (location: LspLocation) => void;
+  onShowLocations: (
+    title: string,
+    symbol: string,
+    locations: LspLocation[],
+    emptyNotice: string,
+  ) => void;
   onCallHierarchy: (result: LspCallHierarchy | null, notice?: string) => void;
-  onCloseCallHierarchy: () => void;
+  onCloseLspPanel: () => void;
 }
 
 function relativeDisplay(root: string | null, absPath: string): string {
@@ -64,8 +81,9 @@ export function EditorPanel({
   themes,
   selectedThemeId,
   activeTheme,
-  callHierarchy,
+  lspPanel,
   jumpTarget,
+  currentCursorRef,
   notice,
   terminalOpen,
   onToggleTerminal,
@@ -76,14 +94,17 @@ export function EditorPanel({
   onSelectTheme,
   onOpenPlugins,
   onGotoLocation,
+  onShowLocations,
   onCallHierarchy,
-  onCloseCallHierarchy,
+  onCloseLspPanel,
 }: EditorPanelProps) {
   const modSymbol = isMacPlatform() ? "⌘" : "Ctrl+";
   const activeTab = tabs.find((tab) => tab.path === activePath) ?? null;
   const [hierarchyMode, setHierarchyMode] = useState<"callers" | "callees">(
     "callers",
   );
+  const callHierarchy =
+    lspPanel?.kind === "call-hierarchy" ? lspPanel.data : null;
 
   // Default to whichever side has entries when a new call hierarchy opens.
   useEffect(() => {
@@ -100,19 +121,19 @@ export function EditorPanel({
     }
   }, [callHierarchy]);
 
-  // Allow Escape to dismiss the call hierarchy drawer cleanly.
+  // Allow Escape to dismiss the bottom LSP drawer cleanly.
   useEffect(() => {
-    if (!callHierarchy) {
+    if (!lspPanel) {
       return;
     }
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
-        onCloseCallHierarchy();
+        onCloseLspPanel();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [callHierarchy, onCloseCallHierarchy]);
+  }, [lspPanel, onCloseLspPanel]);
 
   const hierarchyItems = callHierarchy
     ? hierarchyMode === "callers"
@@ -225,9 +246,11 @@ export function EditorPanel({
           projectRoot={projectRoot}
           activeTheme={activeTheme}
           jumpTarget={jumpTarget}
+          currentCursorRef={currentCursorRef}
           onChange={onChangeContent}
           onSave={onSaveTab}
           onGotoLocation={onGotoLocation}
+          onShowLocations={onShowLocations}
           onCallHierarchy={onCallHierarchy}
         />
       ) : (
@@ -263,19 +286,20 @@ export function EditorPanel({
                 <code>{modSymbol}S</code> Format &amp; save
               </li>
               <li>
-                <code>F12</code> / <code>{modSymbol}Click</code> Definition ·{" "}
-                <code>Shift+F12</code> Callers &amp; Callees
+                <code>{modSymbol}B</code> / <code>{modSymbol}Click</code>{" "}
+                Definition · <code>{modSymbol}Shift+B</code> Implementation
+              </li>
+              <li>
+                <code>{modSymbol}[</code> / <code>{modSymbol}]</code> Back /
+                Forward · Right-click for References &amp; Call Hierarchy
               </li>
             </ul>
           </div>
         </div>
       )}
 
-      {callHierarchy ? (
-        <section
-          className="call-hierarchy"
-          aria-label="Call hierarchy"
-        >
+      {lspPanel?.kind === "call-hierarchy" && callHierarchy ? (
+        <section className="call-hierarchy" aria-label="Call hierarchy">
           <div className="call-hierarchy-head">
             <div className="call-hierarchy-left">
               <span className="call-hierarchy-symbol">
@@ -315,7 +339,7 @@ export function EditorPanel({
               className="editor-tab-close"
               aria-label="Close call hierarchy"
               title="Close (Esc)"
-              onClick={onCloseCallHierarchy}
+              onClick={onCloseLspPanel}
             >
               ×
             </button>
@@ -350,6 +374,50 @@ export function EditorPanel({
                     ) : null}
                     <span className="call-hierarchy-loc">
                       {rel}:{item.line}
+                    </span>
+                  </button>
+                );
+              })
+            )}
+          </div>
+        </section>
+      ) : lspPanel?.kind === "locations" ? (
+        <section className="call-hierarchy" aria-label={lspPanel.title}>
+          <div className="call-hierarchy-head">
+            <div className="call-hierarchy-left">
+              <span className="call-hierarchy-symbol">
+                {lspPanel.title} · {lspPanel.symbol} ({lspPanel.locations.length})
+              </span>
+            </div>
+            <button
+              type="button"
+              className="editor-tab-close"
+              aria-label={`Close ${lspPanel.title}`}
+              title="Close (Esc)"
+              onClick={onCloseLspPanel}
+            >
+              ×
+            </button>
+          </div>
+          <div className="call-hierarchy-list">
+            {lspPanel.locations.length === 0 ? (
+              <div className="call-hierarchy-empty">No locations found.</div>
+            ) : (
+              lspPanel.locations.map((item, idx) => {
+                const rel = relativeDisplay(projectRoot, item.path);
+                return (
+                  <button
+                    key={`${item.path}:${item.line}:${item.col}:${idx}`}
+                    type="button"
+                    className="call-hierarchy-row"
+                    onClick={() => onGotoLocation(item)}
+                    title={`${item.path}:${item.line}:${item.col}`}
+                  >
+                    <span className="call-hierarchy-name">
+                      {basename(item.path)}
+                    </span>
+                    <span className="call-hierarchy-loc">
+                      {rel}:{item.line}:{item.col}
                     </span>
                   </button>
                 );

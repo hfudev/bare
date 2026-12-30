@@ -435,8 +435,44 @@ export function lspGotoDefinition(
   line: number,
   col: number,
   projectRoot: string | null,
-): Promise<LspLocation | null> {
-  return invoke<LspLocation | null>("lsp_goto_definition", {
+): Promise<LspLocation[]> {
+  return invoke<LspLocation[]>("lsp_goto_definition", {
+    path,
+    language,
+    content,
+    line,
+    col,
+    projectRoot,
+  });
+}
+
+export function lspGotoImplementation(
+  path: string,
+  language: string,
+  content: string,
+  line: number,
+  col: number,
+  projectRoot: string | null,
+): Promise<LspLocation[]> {
+  return invoke<LspLocation[]>("lsp_goto_implementation", {
+    path,
+    language,
+    content,
+    line,
+    col,
+    projectRoot,
+  });
+}
+
+export function lspFindReferences(
+  path: string,
+  language: string,
+  content: string,
+  line: number,
+  col: number,
+  projectRoot: string | null,
+): Promise<LspLocation[]> {
+  return invoke<LspLocation[]>("lsp_find_references", {
     path,
     language,
     content,

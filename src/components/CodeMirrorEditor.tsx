@@ -37,13 +37,15 @@ import {
   lineNumbers,
 } from "@codemirror/view";
 import { tags as t } from "@lezer/highlight";
-import { useEffect, useRef, useState } from "react";
+import { type MutableRefObject, useEffect, useRef, useState } from "react";
 
 import {
   isMacPlatform,
   lspCallHierarchy,
   type LspCallHierarchy,
+  lspFindReferences,
   lspGotoDefinition,
+  lspGotoImplementation,
   type LspLocation,
   type ThemePlugin,
 } from "../lib/bareApi";
@@ -66,9 +68,16 @@ interface CodeMirrorEditorProps {
   projectRoot: string | null;
   activeTheme: ThemePlugin | null;
   jumpTarget: JumpTarget | null;
+  currentCursorRef?: MutableRefObject<LspLocation | null>;
   onChange: (tabId: string, nextContent: string) => void;
   onSave: (tabId: string) => void;
   onGotoLocation: (location: LspLocation) => void;
+  onShowLocations: (
+    title: string,
+    symbol: string,
+    locations: LspLocation[],
+    emptyNotice: string,
+  ) => void;
   onCallHierarchy: (result: LspCallHierarchy | null, notice?: string) => void;
 }
 
@@ -296,7 +305,7 @@ function posToLsp(view: EditorView, pos: number): { line: number; col: number } 
 
 /**
  * CodeMirror 6 wrapper preserving per-tab `EditorState`, declarative theme support,
- * multi-cursor editing (`Mod+D`), and navigation-only LSP (`F12` / `Shift+F12`).
+ * multi-cursor editing (`Mod+D`), and navigation-only LSP (`Mod+B` / `Mod+Shift+B` / context menu).
  */
 export function CodeMirrorEditor({
   tabId,
@@ -307,12 +316,15 @@ export function CodeMirrorEditor({
   projectRoot,
   activeTheme,
   jumpTarget,
+  currentCursorRef,
   onChange,
   onSave,
   onGotoLocation,
+  onShowLocations,
   onCallHierarchy,
 }: CodeMirrorEditorProps) {
   const hostRef = useRef<HTMLDivElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
   const statesRef = useRef<Map<string, EditorState>>(new Map());
   const themeCompartmentRef = useRef(new Compartment());
@@ -321,16 +333,18 @@ export function CodeMirrorEditor({
   const filePathRef = useRef(filePath);
   const languageRef = useRef(language);
   const projectRootRef = useRef(projectRoot);
+  const currentCursorRefHolder = useRef(currentCursorRef);
   const onChangeRef = useRef(onChange);
   const onSaveRef = useRef(onSave);
   const onGotoLocationRef = useRef(onGotoLocation);
+  const onShowLocationsRef = useRef(onShowLocations);
   const onCallHierarchyRef = useRef(onCallHierarchy);
   const lastJumpNonceRef = useRef<number | null>(null);
   const modHeldRef = useRef(false);
   const hoverProbeRef = useRef<{
     lastCoords: { x: number; y: number } | null;
     activeRange: { from: number; to: number } | null;
-    cached: { key: string; location: LspLocation | null } | null;
+    cached: { key: string; locations: LspLocation[] } | null;
     seq: number;
     timer: number | null;
   }>({
@@ -341,14 +355,42 @@ export function CodeMirrorEditor({
     timer: null,
   });
 
+  const [contextMenu, setContextMenu] = useState<{
+    x: number;
+    y: number;
+    pos: number;
+    hasSelection: boolean;
+  } | null>(null);
+
   activeTabIdRef.current = tabId;
   filePathRef.current = filePath;
   languageRef.current = language;
   projectRootRef.current = projectRoot;
+  currentCursorRefHolder.current = currentCursorRef;
   onChangeRef.current = onChange;
   onSaveRef.current = onSave;
   onGotoLocationRef.current = onGotoLocation;
+  onShowLocationsRef.current = onShowLocations;
   onCallHierarchyRef.current = onCallHierarchy;
+
+  const syncCursorRef = (view: EditorView) => {
+    const targetRef = currentCursorRefHolder.current;
+    if (!targetRef) {
+      return;
+    }
+    const head = view.state.selection.main.head;
+    const line = view.state.doc.lineAt(head);
+    targetRef.current = {
+      path: filePathRef.current,
+      line: line.number,
+      col: head - line.from + 1,
+    };
+  };
+
+  const wordTextAt = (view: EditorView, pos: number): string => {
+    const range = wordRangeAt(view.state.doc, pos);
+    return range ? view.state.doc.sliceString(range.from, range.to) : "symbol";
+  };
 
   const [isDark, setIsDark] = useState(() =>
     window.matchMedia("(prefers-color-scheme: dark)").matches,
@@ -362,8 +404,33 @@ export function CodeMirrorEditor({
     return () => media.removeEventListener("change", listener);
   }, []);
 
-  const triggerGotoDefinition = (view: EditorView, pos: number) => {
+  const handleResolvedLocations = (
+    title: string,
+    symbol: string,
+    locations: LspLocation[],
+    emptyNotice: string,
+    silentEmpty = false,
+  ) => {
+    if (locations.length === 0) {
+      if (!silentEmpty) {
+        onShowLocationsRef.current(title, symbol, [], emptyNotice);
+      }
+      return;
+    }
+    if (locations.length === 1 && title !== "References") {
+      onGotoLocationRef.current(locations[0]);
+      return;
+    }
+    onShowLocationsRef.current(title, symbol, locations, emptyNotice);
+  };
+
+  const triggerGotoDefinition = (
+    view: EditorView,
+    pos: number,
+    silentEmpty = false,
+  ) => {
     const { line, col } = posToLsp(view, pos);
+    const symbol = wordTextAt(view, pos);
     void lspGotoDefinition(
       filePathRef.current,
       languageRef.current,
@@ -372,12 +439,83 @@ export function CodeMirrorEditor({
       col,
       projectRootRef.current,
     )
-      .then((location) => {
-        if (location) {
-          onGotoLocationRef.current(location);
-        }
+      .then((locations) => {
+        handleResolvedLocations(
+          "Definitions",
+          symbol,
+          locations,
+          "No definition found",
+          silentEmpty,
+        );
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!silentEmpty) {
+          onShowLocationsRef.current(
+            "Definitions",
+            symbol,
+            [],
+            "Definition unavailable",
+          );
+        }
+      });
+  };
+
+  const triggerGotoImplementation = (view: EditorView, pos: number) => {
+    const { line, col } = posToLsp(view, pos);
+    const symbol = wordTextAt(view, pos);
+    void lspGotoImplementation(
+      filePathRef.current,
+      languageRef.current,
+      view.state.doc.toString(),
+      line,
+      col,
+      projectRootRef.current,
+    )
+      .then((locations) => {
+        handleResolvedLocations(
+          "Implementations",
+          symbol,
+          locations,
+          "No implementation found",
+        );
+      })
+      .catch(() => {
+        onShowLocationsRef.current(
+          "Implementations",
+          symbol,
+          [],
+          "Implementation unavailable",
+        );
+      });
+  };
+
+  const triggerFindReferences = (view: EditorView, pos: number) => {
+    const { line, col } = posToLsp(view, pos);
+    const symbol = wordTextAt(view, pos);
+    void lspFindReferences(
+      filePathRef.current,
+      languageRef.current,
+      view.state.doc.toString(),
+      line,
+      col,
+      projectRootRef.current,
+    )
+      .then((locations) => {
+        handleResolvedLocations(
+          "References",
+          symbol,
+          locations,
+          "No references found",
+        );
+      })
+      .catch(() => {
+        onShowLocationsRef.current(
+          "References",
+          symbol,
+          [],
+          "References unavailable",
+        );
+      });
   };
 
   const triggerCallHierarchy = (view: EditorView, pos: number) => {
@@ -457,7 +595,7 @@ export function CodeMirrorEditor({
         window.clearTimeout(state.timer);
         state.timer = null;
       }
-      setDefLinkRange(view, state.cached.location ? word : null);
+      setDefLinkRange(view, state.cached.locations.length > 0 ? word : null);
       return;
     }
 
@@ -479,15 +617,15 @@ export function CodeMirrorEditor({
         col,
         projectRootRef.current,
       )
-        .then((location) => {
+        .then((locations) => {
           if (hoverProbeRef.current.seq !== reqSeq) {
             return;
           }
-          hoverProbeRef.current.cached = { key: cacheKey, location };
+          hoverProbeRef.current.cached = { key: cacheKey, locations };
           if (!modHeldRef.current || viewRef.current !== view) {
             return;
           }
-          setDefLinkRange(view, location ? word : null);
+          setDefLinkRange(view, locations.length > 0 ? word : null);
         })
         .catch(() => {
           if (hoverProbeRef.current.seq === reqSeq) {
@@ -544,14 +682,39 @@ export function CodeMirrorEditor({
             : null;
           const cached =
             cacheKey && hoverProbeRef.current.cached?.key === cacheKey
-              ? hoverProbeRef.current.cached.location
+              ? hoverProbeRef.current.cached.locations
               : undefined;
           clearDefLink(view);
-          if (cached) {
-            onGotoLocationRef.current(cached);
-          } else if (cached === undefined) {
-            triggerGotoDefinition(view, pos);
+          if (cached !== undefined) {
+            handleResolvedLocations(
+              "Definitions",
+              wordTextAt(view, pos),
+              cached,
+              "No definition found",
+              true,
+            );
+          } else {
+            triggerGotoDefinition(view, pos, true);
           }
+          return true;
+        },
+        contextmenu(event, view) {
+          event.preventDefault();
+          const coords = { x: event.clientX, y: event.clientY };
+          const pos =
+            view.posAtCoords(coords) ?? view.state.selection.main.head;
+          const menuWidth = 224;
+          const menuHeight = 200;
+          const x = Math.max(
+            8,
+            Math.min(event.clientX, window.innerWidth - menuWidth - 8),
+          );
+          const y = Math.max(
+            8,
+            Math.min(event.clientY, window.innerHeight - menuHeight - 8),
+          );
+          const hasSelection = !view.state.selection.main.empty;
+          setContextMenu({ x, y, pos, hasSelection });
           return true;
         },
       }),
@@ -571,16 +734,16 @@ export function CodeMirrorEditor({
           },
         },
         {
-          key: "F12",
+          key: "Mod-b",
           run: (view) => {
             triggerGotoDefinition(view, view.state.selection.main.head);
             return true;
           },
         },
         {
-          key: "Shift-F12",
+          key: "Mod-Shift-b",
           run: (view) => {
-            triggerCallHierarchy(view, view.state.selection.main.head);
+            triggerGotoImplementation(view, view.state.selection.main.head);
             return true;
           },
         },
@@ -595,6 +758,9 @@ export function CodeMirrorEditor({
         indentWithTab,
       ]),
       EditorView.updateListener.of((update) => {
+        if (update.selectionSet || update.docChanged) {
+          syncCursorRef(update.view);
+        }
         if (!update.docChanged) {
           return;
         }
@@ -631,6 +797,7 @@ export function CodeMirrorEditor({
       parent: host,
     });
     viewRef.current = view;
+    syncCursorRef(view);
 
     return () => {
       clearDefLink(view);
@@ -695,6 +862,7 @@ export function CodeMirrorEditor({
     }
 
     hoverProbeRef.current.cached = null;
+    setContextMenu(null);
     clearDefLink(view);
     statesRef.current.set(prevTabIdRef.current, view.state);
     prevTabIdRef.current = tabId;
@@ -719,6 +887,7 @@ export function CodeMirrorEditor({
     });
 
     syncDocContent(view, content);
+    syncCursorRef(view);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tabId]);
 
@@ -811,5 +980,180 @@ export function CodeMirrorEditor({
     view.focus();
   }, [jumpTarget, tabId]);
 
-  return <div ref={hostRef} className="cm-host" />;
+  // Dismiss the right-click context menu on outside click, Escape, scroll, or blur.
+  useEffect(() => {
+    if (!contextMenu) {
+      return;
+    }
+    const close = () => setContextMenu(null);
+    const onPointerDown = (event: PointerEvent) => {
+      if (
+        menuRef.current &&
+        event.target instanceof Node &&
+        menuRef.current.contains(event.target)
+      ) {
+        return;
+      }
+      close();
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        close();
+      }
+    };
+    window.addEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("scroll", close, true);
+    window.addEventListener("blur", close);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("scroll", close, true);
+      window.removeEventListener("blur", close);
+    };
+  }, [contextMenu]);
+
+  const handleCopySelection = () => {
+    const view = viewRef.current;
+    setContextMenu(null);
+    if (!view || view.state.selection.main.empty) {
+      return;
+    }
+    const range = view.state.selection.main;
+    const text = view.state.doc.sliceString(range.from, range.to);
+    view.focus();
+    if (navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(text).catch(() => {
+        document.execCommand("copy");
+      });
+    } else {
+      document.execCommand("copy");
+    }
+  };
+
+  const handlePasteClipboard = () => {
+    const view = viewRef.current;
+    setContextMenu(null);
+    if (!view) {
+      return;
+    }
+    view.focus();
+    if (navigator.clipboard?.readText) {
+      void navigator.clipboard
+        .readText()
+        .then((text) => {
+          if (!text || viewRef.current !== view) {
+            return;
+          }
+          const range = view.state.selection.main;
+          view.dispatch({
+            changes: { from: range.from, to: range.to, insert: text },
+            selection: { anchor: range.from + text.length },
+          });
+        })
+        .catch(() => {});
+    }
+  };
+
+  const modSymbol = isMac ? "⌘" : "Ctrl+";
+
+  return (
+    <div ref={hostRef} className="cm-host">
+      {contextMenu ? (
+        <div
+          ref={menuRef}
+          className="editor-context-menu"
+          role="menu"
+          style={{ left: `${contextMenu.x}px`, top: `${contextMenu.y}px` }}
+        >
+          <button
+            type="button"
+            role="menuitem"
+            className="editor-context-item"
+            onClick={() => {
+              const view = viewRef.current;
+              const pos = contextMenu.pos;
+              setContextMenu(null);
+              if (view) {
+                triggerGotoDefinition(view, pos);
+              }
+            }}
+          >
+            <span>Go to Definition</span>
+            <span className="editor-context-shortcut">{modSymbol}B</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className="editor-context-item"
+            onClick={() => {
+              const view = viewRef.current;
+              const pos = contextMenu.pos;
+              setContextMenu(null);
+              if (view) {
+                triggerGotoImplementation(view, pos);
+              }
+            }}
+          >
+            <span>Go to Implementation</span>
+            <span className="editor-context-shortcut">
+              {modSymbol}⇧B
+            </span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className="editor-context-item"
+            onClick={() => {
+              const view = viewRef.current;
+              const pos = contextMenu.pos;
+              setContextMenu(null);
+              if (view) {
+                triggerFindReferences(view, pos);
+              }
+            }}
+          >
+            <span>Find All References</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className="editor-context-item"
+            onClick={() => {
+              const view = viewRef.current;
+              const pos = contextMenu.pos;
+              setContextMenu(null);
+              if (view) {
+                triggerCallHierarchy(view, pos);
+              }
+            }}
+          >
+            <span>Call Hierarchy</span>
+          </button>
+          <div className="editor-context-sep" role="separator" />
+          <button
+            type="button"
+            role="menuitem"
+            className="editor-context-item"
+            disabled={!contextMenu.hasSelection}
+            onClick={handleCopySelection}
+          >
+            <span>Copy</span>
+            <span className="editor-context-shortcut">{modSymbol}C</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className="editor-context-item"
+            onClick={handlePasteClipboard}
+          >
+            <span>Paste</span>
+            <span className="editor-context-shortcut">{modSymbol}V</span>
+          </button>
+        </div>
+      ) : null}
+    </div>
+  );
 }

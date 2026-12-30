@@ -509,9 +509,9 @@ async fn lsp_goto_definition(
     line: u32,
     col: u32,
     project_root: Option<String>,
-) -> Result<Option<lsp::LspLocation>, String> {
+) -> Result<Vec<lsp::LspLocation>, String> {
     let Some(plugin) = plugin_state.find_lsp(&language, &path) else {
-        return Ok(None);
+        return Ok(Vec::new());
     };
     let doc = lsp::DocContext {
         path: &path,
@@ -520,6 +520,54 @@ async fn lsp_goto_definition(
         project_root: project_root.as_deref(),
     };
     lsp_state.goto_definition(&plugin, &doc, line, col).await
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn lsp_goto_implementation(
+    plugin_state: State<'_, PluginState>,
+    lsp_state: State<'_, Arc<lsp::LspManager>>,
+    path: String,
+    language: String,
+    content: String,
+    line: u32,
+    col: u32,
+    project_root: Option<String>,
+) -> Result<Vec<lsp::LspLocation>, String> {
+    let Some(plugin) = plugin_state.find_lsp(&language, &path) else {
+        return Ok(Vec::new());
+    };
+    let doc = lsp::DocContext {
+        path: &path,
+        language: &language,
+        content: &content,
+        project_root: project_root.as_deref(),
+    };
+    lsp_state.goto_implementation(&plugin, &doc, line, col).await
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn lsp_find_references(
+    plugin_state: State<'_, PluginState>,
+    lsp_state: State<'_, Arc<lsp::LspManager>>,
+    path: String,
+    language: String,
+    content: String,
+    line: u32,
+    col: u32,
+    project_root: Option<String>,
+) -> Result<Vec<lsp::LspLocation>, String> {
+    let Some(plugin) = plugin_state.find_lsp(&language, &path) else {
+        return Ok(Vec::new());
+    };
+    let doc = lsp::DocContext {
+        path: &path,
+        language: &language,
+        content: &content,
+        project_root: project_root.as_deref(),
+    };
+    lsp_state.find_references(&plugin, &doc, line, col).await
 }
 
 #[tauri::command]
@@ -623,6 +671,8 @@ pub fn run() {
             lsp_did_save,
             lsp_did_close,
             lsp_goto_definition,
+            lsp_goto_implementation,
+            lsp_find_references,
             lsp_call_hierarchy,
             format_document
         ])

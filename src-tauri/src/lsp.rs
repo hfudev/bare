@@ -1,4 +1,4 @@
-//! Minimalist Rust LSP navigation client (`definition` + `callHierarchy`) over stdio JSON-RPC.
+//! Minimalist Rust LSP navigation client (`definition`, `implementation`, `references`, `callHierarchy`) over stdio JSON-RPC.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -18,7 +18,7 @@ use crate::plugins::{LspPlugin, resolve_lsp_command, resolve_workspace_root};
 const INIT_TIMEOUT: Duration = Duration::from_secs(10);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(3);
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LspLocation {
     pub path: String,
     pub line: usize,
@@ -248,6 +248,8 @@ impl LspClient {
                 "textDocument": {
                     "synchronization": { "didSave": true },
                     "definition": {},
+                    "implementation": {},
+                    "references": {},
                     "callHierarchy": {}
                 },
                 "workspace": {
@@ -431,15 +433,7 @@ fn parse_pos_1based(pos: &Value) -> (usize, usize) {
     (line, col)
 }
 
-fn parse_definition(value: Value) -> Option<LspLocation> {
-    let target = if let Some(arr) = value.as_array() {
-        arr.first()?
-    } else if value.is_object() {
-        &value
-    } else {
-        return None;
-    };
-
+fn parse_single_location(target: &Value) -> Option<LspLocation> {
     let uri = target
         .get("uri")
         .or_else(|| target.get("targetUri"))
@@ -451,6 +445,27 @@ fn parse_definition(value: Value) -> Option<LspLocation> {
     let (line, col) = parse_pos_1based(range.get("start")?);
     let path = file_uri_to_path(uri)?.display().to_string();
     Some(LspLocation { path, line, col })
+}
+
+fn parse_locations(value: Value) -> Vec<LspLocation> {
+    let mut locations = Vec::new();
+    let push_unique = |out: &mut Vec<LspLocation>, item: &Value| {
+        if let Some(loc) = parse_single_location(item)
+            && !out.contains(&loc)
+        {
+            out.push(loc);
+        }
+    };
+
+    if let Some(arr) = value.as_array() {
+        for item in arr {
+            push_unique(&mut locations, item);
+        }
+    } else if value.is_object() {
+        push_unique(&mut locations, &value);
+    }
+
+    locations
 }
 
 fn parse_call_item(item: &Value, override_pos: Option<&Value>) -> Option<LspCallItem> {
@@ -627,11 +642,46 @@ impl LspManager {
         doc: &DocContext<'_>,
         line: u32,
         col: u32,
-    ) -> Result<Option<LspLocation>, String> {
+    ) -> Result<Vec<LspLocation>, String> {
         let result = self
             .position_request(plugin, doc, "textDocument/definition", line, col)
             .await?;
-        Ok(parse_definition(result))
+        Ok(parse_locations(result))
+    }
+
+    pub async fn goto_implementation(
+        &self,
+        plugin: &LspPlugin,
+        doc: &DocContext<'_>,
+        line: u32,
+        col: u32,
+    ) -> Result<Vec<LspLocation>, String> {
+        let result = self
+            .position_request(plugin, doc, "textDocument/implementation", line, col)
+            .await?;
+        Ok(parse_locations(result))
+    }
+
+    pub async fn find_references(
+        &self,
+        plugin: &LspPlugin,
+        doc: &DocContext<'_>,
+        line: u32,
+        col: u32,
+    ) -> Result<Vec<LspLocation>, String> {
+        let (client, uri) = self.prepare_doc(plugin, doc, false).await?;
+        let result = client
+            .request(
+                "textDocument/references",
+                json!({
+                    "textDocument": { "uri": uri },
+                    "position": { "line": line, "character": col },
+                    "context": { "includeDeclaration": true },
+                }),
+                REQUEST_TIMEOUT,
+            )
+            .await?;
+        Ok(parse_locations(result))
     }
 
     pub async fn call_hierarchy(
@@ -759,9 +809,22 @@ while True:
         break
     method = msg.get("method")
     if method == "initialize":
-        send({"jsonrpc": "2.0", "id": msg["id"], "result": {"capabilities": {"definitionProvider": True, "callHierarchyProvider": True}}})
+        send({"jsonrpc": "2.0", "id": msg["id"], "result": {"capabilities": {"definitionProvider": True, "implementationProvider": True, "referencesProvider": True, "callHierarchyProvider": True}}})
     elif method == "textDocument/definition":
-        send({"jsonrpc": "2.0", "id": msg["id"], "result": {"uri": uri, "range": {"start": {"line": 1, "character": 4}, "end": {"line": 1, "character": 9}}}})
+        send({"jsonrpc": "2.0", "id": msg["id"], "result": [
+            {"uri": uri, "range": {"start": {"line": 1, "character": 4}, "end": {"line": 1, "character": 9}}},
+            {"uri": uri, "range": {"start": {"line": 1, "character": 4}, "end": {"line": 1, "character": 9}}},
+            {"uri": uri, "range": {"start": {"line": 3, "character": 0}, "end": {"line": 3, "character": 9}}}
+        ]})
+    elif method == "textDocument/implementation":
+        send({"jsonrpc": "2.0", "id": msg["id"], "result": [
+            {"uri": uri, "range": {"start": {"line": 4, "character": 2}, "end": {"line": 4, "character": 11}}}
+        ]})
+    elif method == "textDocument/references":
+        send({"jsonrpc": "2.0", "id": msg["id"], "result": [
+            {"uri": uri, "range": {"start": {"line": 1, "character": 4}, "end": {"line": 1, "character": 13}}},
+            {"uri": uri, "range": {"start": {"line": 6, "character": 8}, "end": {"line": 6, "character": 17}}}
+        ]})
     elif method == "textDocument/prepareCallHierarchy":
         send({"jsonrpc": "2.0", "id": msg["id"], "result": [item]})
     elif method == "callHierarchy/incomingCalls":
@@ -814,13 +877,33 @@ while True:
 
         manager.did_open(&plugin, &doc).await.expect("did_open");
 
-        let loc = manager
+        let defs = manager
             .goto_definition(&plugin, &doc, 0, 1)
             .await
-            .expect("definition")
-            .expect("definition result");
-        assert_eq!(loc.line, 2);
-        assert_eq!(loc.col, 5);
+            .expect("definition");
+        assert_eq!(defs.len(), 2);
+        assert_eq!(defs[0].line, 2);
+        assert_eq!(defs[0].col, 5);
+        assert_eq!(defs[1].line, 4);
+        assert_eq!(defs[1].col, 1);
+
+        let impls = manager
+            .goto_implementation(&plugin, &doc, 0, 1)
+            .await
+            .expect("implementation");
+        assert_eq!(impls.len(), 1);
+        assert_eq!(impls[0].line, 5);
+        assert_eq!(impls[0].col, 3);
+
+        let refs = manager
+            .find_references(&plugin, &doc, 1, 4)
+            .await
+            .expect("references");
+        assert_eq!(refs.len(), 2);
+        assert_eq!(refs[0].line, 2);
+        assert_eq!(refs[0].col, 5);
+        assert_eq!(refs[1].line, 7);
+        assert_eq!(refs[1].col, 9);
 
         let hierarchy = manager
             .call_hierarchy(&plugin, &doc, 1, 4)

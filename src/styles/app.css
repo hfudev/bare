@@ -1120,6 +1120,56 @@
     cursor: pointer;
   }
 
+  .editor-context-menu {
+    position: fixed;
+    z-index: 1000;
+    min-inline-size: 210px;
+    padding: 4px;
+    border: 1px solid var(--border-color);
+    border-radius: 6px;
+    background-color: var(--bg-pane);
+    color: var(--fg-primary);
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.24);
+    font-size: 12px;
+  }
+
+  .editor-context-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    inline-size: 100%;
+    padding: 5px 8px;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--fg-primary);
+    text-align: start;
+    cursor: pointer;
+  }
+
+  .editor-context-item:hover:not(:disabled),
+  .editor-context-item:focus-visible:not(:disabled) {
+    background-color: var(--bg-subtle);
+    outline: none;
+  }
+
+  .editor-context-item:disabled {
+    color: var(--fg-muted);
+    cursor: default;
+  }
+
+  .editor-context-shortcut {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    color: var(--fg-muted);
+  }
+
+  .editor-context-sep {
+    block-size: 1px;
+    margin: 4px 2px;
+    background-color: var(--border-color);
+  }
 
   dialog.quick-open-dialog {
     padding: 0;

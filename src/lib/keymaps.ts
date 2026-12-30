@@ -18,6 +18,8 @@ export type AppAction =
   | "new-terminal"
   | "prev-project"
   | "next-project"
+  | "navigate-back"
+  | "navigate-forward"
   | { type: "select-project"; index: number }
   | { type: "select-terminal"; index: number };
 
@@ -48,6 +50,8 @@ export const APP_SHORTCUTS: readonly ShortcutBinding[] = [
   { key: "t", action: "new-terminal" },
   { key: "arrowup", action: "prev-project" },
   { key: "arrowdown", action: "next-project" },
+  { key: "[", action: "navigate-back" },
+  { key: "]", action: "navigate-forward" },
   { key: "f", shift: true, action: "search-project" },
 ];
 

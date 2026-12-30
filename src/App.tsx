@@ -9,7 +9,11 @@ import {
 } from "react";
 
 import type { JumpTarget } from "./components/CodeMirrorEditor";
-import { EditorPanel, type EditorTab } from "./components/EditorPanel";
+import {
+  EditorPanel,
+  type EditorTab,
+  type LspPanelState,
+} from "./components/EditorPanel";
 import {
   ProjectSidebar,
   type SidebarMode,
@@ -84,6 +88,27 @@ const DEFAULT_TERMINAL_HEIGHT = 260;
 const MIN_TERMINAL_HEIGHT = 110;
 const MIN_EDITOR_HEIGHT = 120;
 const KEYBOARD_RESIZE_STEP = 16;
+const MAX_JUMP_HISTORY = 100;
+
+interface JumpHistoryStack {
+  back: LspLocation[];
+  forward: LspLocation[];
+}
+
+function sameLocation(a: LspLocation, b: LspLocation): boolean {
+  return a.path === b.path && a.line === b.line && a.col === b.col;
+}
+
+function pushJumpEntry(stack: LspLocation[], location: LspLocation): void {
+  const last = stack[stack.length - 1];
+  if (last && sameLocation(last, location)) {
+    return;
+  }
+  stack.push(location);
+  if (stack.length > MAX_JUMP_HISTORY) {
+    stack.shift();
+  }
+}
 
 interface LayoutState {
   sidebarWidth: number;
@@ -203,9 +228,7 @@ export function App() {
     Record<string, ProjectEditorState>
   >({});
   const [jumpTarget, setJumpTarget] = useState<JumpTarget | null>(null);
-  const [callHierarchy, setCallHierarchy] = useState<LspCallHierarchy | null>(
-    null,
-  );
+  const [lspPanel, setLspPanel] = useState<LspPanelState | null>(null);
   const [editorNotice, setEditorNotice] = useState<string | null>(null);
   const [plugins, setPlugins] = useState<PluginRegistrySnapshot>({
     themes: [],
@@ -240,6 +263,8 @@ export function App() {
   const lspChangeTimersRef = useRef<Map<string, number>>(new Map());
   const noticeTimerRef = useRef<number | null>(null);
   const jumpNonceRef = useRef(0);
+  const currentCursorRef = useRef<LspLocation | null>(null);
+  const jumpHistoryRef = useRef<Record<string, JumpHistoryStack>>({});
   const inputQueueRef = useRef<{
     inFlight: boolean;
     pending: Array<{ terminalId: string; data: string }>;
@@ -841,22 +866,92 @@ export function App() {
     }
   }, [selectedThemeId, showNotice]);
 
+  const getJumpHistory = useCallback((projectId: string): JumpHistoryStack => {
+    let history = jumpHistoryRef.current[projectId];
+    if (!history) {
+      history = { back: [], forward: [] };
+      jumpHistoryRef.current[projectId] = history;
+    }
+    return history;
+  }, []);
+
+  const recordJumpOrigin = useCallback(
+    (target: LspLocation) => {
+      const projectId = activeProjectIdRef.current;
+      const origin = currentCursorRef.current;
+      if (!projectId || !origin || sameLocation(origin, target)) {
+        return;
+      }
+      const history = getJumpHistory(projectId);
+      pushJumpEntry(history.back, origin);
+      history.forward.length = 0;
+    },
+    [getJumpHistory],
+  );
+
   const handleGotoLocation = useCallback(
     (location: LspLocation) => {
+      recordJumpOrigin(location);
       void handleOpenFile(location.path, undefined, {
         line: location.line,
         col: location.col,
       });
     },
-    [handleOpenFile],
+    [handleOpenFile, recordJumpOrigin],
+  );
+
+  const handleShowLocations = useCallback(
+    (
+      title: string,
+      symbol: string,
+      locations: LspLocation[],
+      emptyNotice: string,
+    ) => {
+      if (locations.length === 0) {
+        setLspPanel(null);
+        showNotice(emptyNotice);
+        return;
+      }
+      if (locations.length === 1 && title !== "References") {
+        handleGotoLocation(locations[0]);
+        return;
+      }
+      setLspPanel({ kind: "locations", title, symbol, locations });
+    },
+    [handleGotoLocation, showNotice],
+  );
+
+  const handleNavigateHistory = useCallback(
+    (direction: "back" | "forward") => {
+      const projectId = activeProjectIdRef.current;
+      if (!projectId) {
+        return;
+      }
+      const history = getJumpHistory(projectId);
+      const fromStack = direction === "back" ? history.back : history.forward;
+      const toStack = direction === "back" ? history.forward : history.back;
+      const target = fromStack.pop();
+      if (!target) {
+        return;
+      }
+      const origin = currentCursorRef.current;
+      if (origin && !sameLocation(origin, target)) {
+        pushJumpEntry(toStack, origin);
+      }
+      void handleOpenFile(target.path, undefined, {
+        line: target.line,
+        col: target.col,
+      });
+    },
+    [getJumpHistory, handleOpenFile],
   );
 
   const handleCallHierarchy = useCallback(
     (result: LspCallHierarchy | null, notice?: string) => {
       if (result) {
-        setCallHierarchy(result);
+        setLspPanel({ kind: "call-hierarchy", data: result });
       } else if (notice) {
-        setCallHierarchy(null);
+        setLspPanel(null);
         showNotice(notice);
       }
     },
@@ -982,7 +1077,7 @@ export function App() {
         return;
       }
       setError(null);
-      setCallHierarchy(null);
+      setLspPanel(null);
       try {
         await loadProjectTerminals(project);
       } catch (err) {
@@ -1008,8 +1103,9 @@ export function App() {
           delete next[projectId];
           return next;
         });
+        delete jumpHistoryRef.current[projectId];
         if (projectId === activeProjectId) {
-          setCallHierarchy(null);
+          setLspPanel(null);
         }
         const nextProjects = await refreshProjects();
         if (projectId === activeProjectId) {
@@ -1235,6 +1331,12 @@ export function App() {
         case "new-terminal":
           dispatchFocusedCommand("new-terminal");
           break;
+        case "navigate-back":
+          handleNavigateHistory("back");
+          break;
+        case "navigate-forward":
+          handleNavigateHistory("forward");
+          break;
         case "prev-project":
         case "next-project": {
           const list = projectsRef.current;
@@ -1258,6 +1360,7 @@ export function App() {
     [
       getActiveTabPath,
       handleCloseTab,
+      handleNavigateHistory,
       handleOpenPicker,
       handleOpenSettings,
       handleSaveTab,
@@ -1302,6 +1405,13 @@ export function App() {
           event.preventDefault();
           event.stopPropagation();
         }
+        return;
+      }
+      if (
+        (action === "navigate-back" || action === "navigate-forward") &&
+        !isMac &&
+        document.activeElement?.closest(".terminal-pane")
+      ) {
         return;
       }
       event.preventDefault();
@@ -1356,9 +1466,10 @@ export function App() {
             }
           }}
           onOpenFile={(absPath, relPath) => void handleOpenFile(absPath, relPath)}
-          onOpenMatch={(absPath, relPath, line, col) =>
-            void handleOpenFile(absPath, relPath, { line, col })
-          }
+          onOpenMatch={(absPath, relPath, line, col) => {
+            recordJumpOrigin({ path: absPath, line, col });
+            void handleOpenFile(absPath, relPath, { line, col });
+          }}
         />
 
         <div
@@ -1396,8 +1507,9 @@ export function App() {
             themes={plugins.themes}
             selectedThemeId={selectedThemeId}
             activeTheme={activeTheme}
-            callHierarchy={callHierarchy}
+            lspPanel={lspPanel}
             jumpTarget={jumpTarget}
+            currentCursorRef={currentCursorRef}
             notice={editorNotice}
             terminalOpen={terminalOpen}
             onToggleTerminal={handleToggleTerminal}
@@ -1408,8 +1520,9 @@ export function App() {
             onSelectTheme={(id) => void handleSelectTheme(id)}
             onOpenPlugins={() => setPluginsOpen(true)}
             onGotoLocation={handleGotoLocation}
+            onShowLocations={handleShowLocations}
             onCallHierarchy={handleCallHierarchy}
-            onCloseCallHierarchy={() => setCallHierarchy(null)}
+            onCloseLspPanel={() => setLspPanel(null)}
           />
 
           {terminalOpen ? (
