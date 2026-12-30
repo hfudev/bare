@@ -1,3 +1,14 @@
+## v0.3.0 (2026-12-30)
+
+### Feat
+
+- **daemon**: auto-restart stale bare-server on update, isolate dev socket, and add `bare server restart`
+
+### Fix
+
+- **terminal**: switch active shell across projects and auto-open default shell on first open
+- **lsp**: augment child PATH, prevent duplicate server leaks, and auto-recover crashed servers
+
 ## v0.2.0 (2026-12-30)
 
 ### Feat
