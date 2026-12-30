@@ -13,10 +13,13 @@ A minimalist, macOS-first code editor with persistent daemon-backed terminals, d
 ## CLI & Key Shortcuts
 
 - `bare .` / `bare path/to/file.rs:42:7`: opens the directory or file in the running GUI window (auto-starting `bare-server` and launching the app if needed).
-- `Mod+,` settings, `Mod+1..9` switch project (and its default terminal), `Mod+Shift+1..9` switch terminal within the project.
-- `Mod+P` quick open, `Mod+S` format & save, `Mod+W` close tab, `Mod+Shift+W` close window.
-- `Mod+F` / `Mod+Alt+F` find & replace in file, `Mod+Shift+F` find in project, `Mod+G` / `Mod+Shift+G` next/previous match, `Mod+D` multi-cursor, `F12` / `Mod+Click` go to definition, `Shift+F12` call hierarchy (callers & callees).
-- Terminal: `Cmd+K` clear, `Cmd+Left/Right` line start/end, `Cmd+Backspace/Delete` kill to line start/end, `Alt+Left/Right/Backspace/Delete` word motion/delete, `Cmd+Up/Down/Home/End/PageUp/PageDown` scrollback.
+- `Mod+,` settings, `Mod+1..9` / `Mod+↑/↓` switch project, `Mod+Shift+1..9` switch terminal, `Mod+Alt+←/→` switch adjacent tab (editor, sidebar, or terminal).
+- `Ctrl+Shift+~` toggle terminal panel, `Mod+T` new terminal (when focused), `Mod+W` close active tab/terminal, `Mod+Shift+T` reopen closed tab, `Mod+Shift+W` close window.
+- `Mod+P` quick open (`:line` to jump in active file), `Mod+S` format & save, `Mod+F` / `Mod+Alt+F` find & replace in file, `Mod+Shift+F` find in project, `Mod+G` / `Mod+Shift+G` next/previous match, `Mod+D` multi-cursor, `Mod+=` / `Mod+-` / `Mod+0` zoom font size.
+- LSP: `Mod+B` / `Mod+Click` go to definition, `Mod+Shift+B` go to implementation, `Mod+[` / `Mod+]` jump back/forward; Find All References and Call Hierarchy via editor right-click menu.
+- Terminal: `Cmd+K` clear, `Cmd+←/→/Backspace/Delete` line motion/kill, `Alt+←/→/Backspace/Delete` word motion/delete, `Shift+PageUp/Down` and `Cmd+Home/End/PageUp/Down` scrollback, `Mod+Click` open `file:line:col` or URL.
+
+See [KEYMAPS.md](KEYMAPS.md) for the complete keymap, context menu, and sidebar button reference.
 
 ## Development, Bundling & Verification
 
@@ -49,4 +52,4 @@ Bundles are ad-hoc signed rather than notarized. If you install a DMG/tarball ma
 xattr -cr /Applications/Bare.app
 ```
 
-Declarative plugins live under `~/.config/bare/plugins/` (`themes/*.json`, `languages/<name>/plugin.toml`) with managed binaries under `~/.config/bare/bin/`. Install curated languages (`go`, `rust`, `python`, `typescript`, `cpp`), themes (`catppuccin-mocha`, `tokyo-night`, `github-light`), or remote `.toml`/`.json` URLs via `bare plugin list|install|remove` or the in-app **Plugins** dialog. See [PRD.md](PRD.md) for the full architecture and spec.
+Declarative plugins live under `~/.config/bare/plugins/` (`themes/*.json`, `languages/<name>/plugin.toml`) with managed binaries under `~/.config/bare/bin/`. Install curated languages (`go`, `rust`, `python`, `typescript`, `cpp`, `yaml`, `toml`, `shell`, `json`), themes (`catppuccin-mocha`, `tokyo-night`, `github-light`), or remote `.toml`/`.json` URLs via `bare plugin list|install|remove` or the in-app **Plugins** dialog. See [PRD.md](PRD.md) for the full architecture and spec.
