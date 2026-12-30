@@ -471,6 +471,11 @@ async fn set_editor_theme(theme: Option<String>) -> Result<formatter::EditorSett
 }
 
 #[tauri::command]
+async fn set_word_wrap(word_wrap: bool) -> Result<formatter::EditorSettings, String> {
+    spawn_worker("settings", move || formatter::save_word_wrap_setting(word_wrap)).await
+}
+
+#[tauri::command]
 async fn lsp_did_open(
     plugin_state: State<'_, PluginState>,
     lsp_state: State<'_, Arc<lsp::LspManager>>,
@@ -698,6 +703,7 @@ pub fn run() {
             get_editor_settings,
             ensure_settings_file,
             set_editor_theme,
+            set_word_wrap,
             list_plugins,
             reload_plugins,
             list_plugin_catalog,

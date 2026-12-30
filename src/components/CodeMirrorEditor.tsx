@@ -11,6 +11,8 @@ import {
 } from "@codemirror/commands";
 import {
   bracketMatching,
+  foldGutter,
+  foldKeymap,
   HighlightStyle,
   indentOnInput,
   syntaxHighlighting,
@@ -67,8 +69,11 @@ interface CodeMirrorEditorProps {
   content: string;
   projectRoot: string | null;
   activeTheme: ThemePlugin | null;
+  wordWrap?: boolean;
   jumpTarget: JumpTarget | null;
   currentCursorRef?: MutableRefObject<LspLocation | null>;
+  onCursorPosChange?: (pos: { line: number; col: number }) => void;
+  onToggleWordWrap?: () => void;
   onChange: (tabId: string, nextContent: string) => void;
   onSave: (tabId: string) => void;
   onGotoLocation: (location: LspLocation) => void;
@@ -225,7 +230,7 @@ function editorThemeExtension(
           backgroundColor: "var(--bg-pane)",
           color: "var(--fg-primary)",
           fontFamily: "var(--font-mono)",
-          fontSize: "13px",
+          fontSize: "var(--editor-font-size, 13px)",
         },
         ".cm-scroller": {
           overflow: "auto",
@@ -315,8 +320,11 @@ export function CodeMirrorEditor({
   content,
   projectRoot,
   activeTheme,
+  wordWrap = false,
   jumpTarget,
   currentCursorRef,
+  onCursorPosChange,
+  onToggleWordWrap,
   onChange,
   onSave,
   onGotoLocation,
@@ -329,11 +337,15 @@ export function CodeMirrorEditor({
   const statesRef = useRef<Map<string, EditorState>>(new Map());
   const themeCompartmentRef = useRef(new Compartment());
   const languageCompartmentRef = useRef(new Compartment());
+  const wrapCompartmentRef = useRef(new Compartment());
   const activeTabIdRef = useRef(tabId);
   const filePathRef = useRef(filePath);
   const languageRef = useRef(language);
   const projectRootRef = useRef(projectRoot);
   const currentCursorRefHolder = useRef(currentCursorRef);
+  const lastCursorPosRef = useRef<{ line: number; col: number } | null>(null);
+  const onCursorPosChangeRef = useRef(onCursorPosChange);
+  const onToggleWordWrapRef = useRef(onToggleWordWrap);
   const onChangeRef = useRef(onChange);
   const onSaveRef = useRef(onSave);
   const onGotoLocationRef = useRef(onGotoLocation);
@@ -367,6 +379,8 @@ export function CodeMirrorEditor({
   languageRef.current = language;
   projectRootRef.current = projectRoot;
   currentCursorRefHolder.current = currentCursorRef;
+  onCursorPosChangeRef.current = onCursorPosChange;
+  onToggleWordWrapRef.current = onToggleWordWrap;
   onChangeRef.current = onChange;
   onSaveRef.current = onSave;
   onGotoLocationRef.current = onGotoLocation;
@@ -374,17 +388,23 @@ export function CodeMirrorEditor({
   onCallHierarchyRef.current = onCallHierarchy;
 
   const syncCursorRef = (view: EditorView) => {
-    const targetRef = currentCursorRefHolder.current;
-    if (!targetRef) {
-      return;
-    }
     const head = view.state.selection.main.head;
     const line = view.state.doc.lineAt(head);
-    targetRef.current = {
-      path: filePathRef.current,
-      line: line.number,
-      col: head - line.from + 1,
-    };
+    const lineNum = line.number;
+    const colNum = head - line.from + 1;
+    const targetRef = currentCursorRefHolder.current;
+    if (targetRef) {
+      targetRef.current = {
+        path: filePathRef.current,
+        line: lineNum,
+        col: colNum,
+      };
+    }
+    const prev = lastCursorPosRef.current;
+    if (!prev || prev.line !== lineNum || prev.col !== colNum) {
+      lastCursorPosRef.current = { line: lineNum, col: colNum };
+      onCursorPosChangeRef.current?.({ line: lineNum, col: colNum });
+    }
   };
 
   const wordTextAt = (view: EditorView, pos: number): string => {
@@ -642,6 +662,7 @@ export function CodeMirrorEditor({
   ): EditorState => {
     const extensions: Extension[] = [
       lineNumbers(),
+      foldGutter(),
       highlightActiveLine(),
       highlightActiveLineGutter(),
       history(),
@@ -722,6 +743,7 @@ export function CodeMirrorEditor({
       closeBrackets(),
       indentOnInput(),
       languageCompartmentRef.current.of(languageExtensionFor(lang, path)),
+      wrapCompartmentRef.current.of(wordWrap ? EditorView.lineWrapping : []),
       themeCompartmentRef.current.of(
         editorThemeExtension(isDark, activeTheme),
       ),
@@ -752,6 +774,7 @@ export function CodeMirrorEditor({
           run: openSearchPanel,
         },
         ...closeBracketsKeymap,
+        ...foldKeymap,
         ...searchKeymap,
         ...historyKeymap,
         ...defaultKeymap,
@@ -882,11 +905,15 @@ export function CodeMirrorEditor({
         languageCompartmentRef.current.reconfigure(
           languageExtensionFor(language, filePath),
         ),
+        wrapCompartmentRef.current.reconfigure(
+          wordWrap ? EditorView.lineWrapping : [],
+        ),
       ],
       annotations: programmaticAnnotation.of(true),
     });
 
     syncDocContent(view, content);
+    lastCursorPosRef.current = null;
     syncCursorRef(view);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tabId]);
@@ -927,6 +954,20 @@ export function CodeMirrorEditor({
       annotations: programmaticAnnotation.of(true),
     });
   }, [filePath, language]);
+
+  // Reconfigure soft word wrapping when toggled via settings or right-click menu.
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view) {
+      return;
+    }
+    view.dispatch({
+      effects: wrapCompartmentRef.current.reconfigure(
+        wordWrap ? EditorView.lineWrapping : [],
+      ),
+      annotations: programmaticAnnotation.of(true),
+    });
+  }, [wordWrap]);
 
   // Handle declarative `select-all` and `focus-editor` commands.
   useEffect(() => {
@@ -1131,6 +1172,18 @@ export function CodeMirrorEditor({
             }}
           >
             <span>Call Hierarchy</span>
+          </button>
+          <div className="editor-context-sep" role="separator" />
+          <button
+            type="button"
+            role="menuitem"
+            className="editor-context-item"
+            onClick={() => {
+              setContextMenu(null);
+              onToggleWordWrapRef.current?.();
+            }}
+          >
+            <span>{wordWrap ? "✓ Toggle Word Wrap" : "Toggle Word Wrap"}</span>
           </button>
           <div className="editor-context-sep" role="separator" />
           <button

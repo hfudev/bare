@@ -20,6 +20,9 @@ export type AppAction =
   | "next-project"
   | "navigate-back"
   | "navigate-forward"
+  | "zoom-in"
+  | "zoom-out"
+  | "zoom-reset"
   | { type: "select-project"; index: number }
   | { type: "select-terminal"; index: number };
 
@@ -79,6 +82,20 @@ export function matchAppShortcut(
   const otherModHeld = isMac ? event.ctrlKey : event.metaKey;
   if (!modHeld || otherModHeld || event.altKey) {
     return null;
+  }
+
+  if (
+    event.key === "=" ||
+    event.key === "+" ||
+    event.code === "Equal"
+  ) {
+    return "zoom-in";
+  }
+  if (!event.shiftKey && (event.key === "-" || event.code === "Minus")) {
+    return "zoom-out";
+  }
+  if (!event.shiftKey && (event.key === "0" || event.code === "Digit0")) {
+    return "zoom-reset";
   }
 
   const codeMatch = event.code ? DIGIT_CODE_RE.exec(event.code) : null;

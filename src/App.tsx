@@ -55,6 +55,7 @@ import {
   sendTerminalInput,
   setActiveTerminal,
   setEditorTheme,
+  setWordWrap as saveWordWrapSetting,
   subscribeTerminal,
   type TerminalInfo,
   type TerminalSnapshot,
@@ -88,6 +89,9 @@ const DEFAULT_TERMINAL_HEIGHT = 260;
 const MIN_TERMINAL_HEIGHT = 110;
 const MIN_EDITOR_HEIGHT = 120;
 const KEYBOARD_RESIZE_STEP = 16;
+const DEFAULT_FONT_SIZE = 13;
+const MIN_FONT_SIZE = 10;
+const MAX_FONT_SIZE = 22;
 const MAX_JUMP_HISTORY = 100;
 
 interface JumpHistoryStack {
@@ -114,6 +118,7 @@ interface LayoutState {
   sidebarWidth: number;
   terminalHeight: number;
   terminalOpen: boolean;
+  fontSize: number;
 }
 
 function clamp(value: number, min: number, max: number): number {
@@ -125,6 +130,7 @@ function loadLayoutState(): LayoutState {
     sidebarWidth: DEFAULT_SIDEBAR_WIDTH,
     terminalHeight: DEFAULT_TERMINAL_HEIGHT,
     terminalOpen: true,
+    fontSize: DEFAULT_FONT_SIZE,
   };
   try {
     const raw = window.localStorage.getItem(LAYOUT_STORAGE_KEY);
@@ -147,6 +153,10 @@ function loadLayoutState(): LayoutState {
         typeof parsed.terminalOpen === "boolean"
           ? parsed.terminalOpen
           : defaults.terminalOpen,
+      fontSize:
+        typeof parsed.fontSize === "number" && Number.isFinite(parsed.fontSize)
+          ? clamp(Math.round(parsed.fontSize), MIN_FONT_SIZE, MAX_FONT_SIZE)
+          : defaults.fontSize,
     };
   } catch {
     return defaults;
@@ -221,6 +231,8 @@ export function App() {
     initialLayout.terminalHeight,
   );
   const [terminalOpen, setTerminalOpen] = useState(initialLayout.terminalOpen);
+  const [fontSize, setFontSize] = useState(initialLayout.fontSize);
+  const [wordWrap, setWordWrap] = useState(false);
   const [draggingAxis, setDraggingAxis] = useState<
     "sidebar" | "terminal" | null
   >(null);
@@ -259,6 +271,10 @@ export function App() {
     startPos: number;
     startSize: number;
   } | null>(null);
+  const pluginsRef = useRef(plugins);
+  pluginsRef.current = plugins;
+  const wordWrapRef = useRef(wordWrap);
+  wordWrapRef.current = wordWrap;
   const savingPathsRef = useRef<Set<string>>(new Set());
   const lspChangeTimersRef = useRef<Map<string, number>>(new Map());
   const noticeTimerRef = useRef<number | null>(null);
@@ -301,12 +317,13 @@ export function App() {
         sidebarWidth,
         terminalHeight,
         terminalOpen,
+        fontSize,
       };
       window.localStorage.setItem(LAYOUT_STORAGE_KEY, JSON.stringify(payload));
     } catch {
       // Ignore storage quota/availability errors.
     }
-  }, [sidebarWidth, terminalHeight, terminalOpen]);
+  }, [fontSize, sidebarWidth, terminalHeight, terminalOpen]);
 
   const endResizeDrag = useCallback(() => {
     dragRef.current = null;
@@ -565,6 +582,7 @@ export function App() {
 
       const themeId = settings.theme ?? null;
       setSelectedThemeId(themeId);
+      setWordWrap(Boolean(settings.wordWrap));
       const matchedTheme =
         (themeId && loadedPlugins.themes.find((t) => t.id === themeId)) || null;
       applyThemePlugin(matchedTheme);
@@ -886,6 +904,21 @@ export function App() {
         await writeFileText(path, textToWrite);
         void lspDidSave(path, textToWrite).catch(() => {});
 
+        if (/[\\/]settings\.json$/i.test(path)) {
+          void getEditorSettings()
+            .then((nextSettings) => {
+              setWordWrap(Boolean(nextSettings.wordWrap));
+              const nextThemeId = nextSettings.theme ?? null;
+              setSelectedThemeId(nextThemeId);
+              const matched =
+                (nextThemeId &&
+                  pluginsRef.current.themes.find((t) => t.id === nextThemeId)) ||
+                null;
+              applyThemePlugin(matched);
+            })
+            .catch(() => {});
+        }
+
         updateTab(projectId, path, (tab) => {
           const applyFormatted =
             afterFormat.version === formatted.version &&
@@ -917,6 +950,17 @@ export function App() {
       setError(errorMessage(err));
     }
   }, [handleOpenFile]);
+
+  const handleToggleWordWrap = useCallback(async () => {
+    const next = !wordWrapRef.current;
+    setWordWrap(next);
+    try {
+      await saveWordWrapSetting(next);
+      showNotice(next ? "Word wrap: On" : "Word wrap: Off");
+    } catch (err) {
+      setError(errorMessage(err));
+    }
+  }, [showNotice]);
 
   const handleSelectTheme = useCallback(
     async (themeId: string | null) => {
@@ -1429,6 +1473,15 @@ export function App() {
         case "navigate-forward":
           handleNavigateHistory("forward");
           break;
+        case "zoom-in":
+          setFontSize((prev) => clamp(prev + 1, MIN_FONT_SIZE, MAX_FONT_SIZE));
+          break;
+        case "zoom-out":
+          setFontSize((prev) => clamp(prev - 1, MIN_FONT_SIZE, MAX_FONT_SIZE));
+          break;
+        case "zoom-reset":
+          setFontSize(DEFAULT_FONT_SIZE);
+          break;
         case "prev-project":
         case "next-project": {
           const list = projectsRef.current;
@@ -1517,7 +1570,10 @@ export function App() {
   }, [runAppAction]);
 
   return (
-    <div className="app-shell">
+    <div
+      className="app-shell"
+      style={{ "--editor-font-size": `${fontSize}px` } as CSSProperties}
+    >
       {error ? (
         <div className="error-banner" role="alert">
           <span>{error}</span>
@@ -1601,6 +1657,8 @@ export function App() {
             themes={plugins.themes}
             selectedThemeId={selectedThemeId}
             activeTheme={activeTheme}
+            wordWrap={wordWrap}
+            onToggleWordWrap={() => void handleToggleWordWrap()}
             lspPanel={lspPanel}
             jumpTarget={jumpTarget}
             currentCursorRef={currentCursorRef}
@@ -1648,6 +1706,7 @@ export function App() {
                 activeTerminalId={activeTerminalId}
                 snapshot={snapshot}
                 scrollOffset={scrollOffset}
+                fontSize={fontSize}
                 onSelectTerminal={handleSelectTerminal}
                 onCreateTerminal={() => void handleCreateTerminal()}
                 onKillTerminal={(id) => void handleKillTerminal(id)}

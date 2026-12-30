@@ -19,6 +19,7 @@ interface TerminalPanelProps {
   activeTerminalId: string | null;
   snapshot: TerminalSnapshot | null;
   scrollOffset: number;
+  fontSize?: number;
   onSelectTerminal: (terminalId: string) => void;
   onCreateTerminal: () => void;
   onKillTerminal: (terminalId: string) => void;
@@ -34,6 +35,7 @@ export function TerminalPanel({
   activeTerminalId,
   snapshot,
   scrollOffset,
+  fontSize,
   onSelectTerminal,
   onCreateTerminal,
   onKillTerminal,
@@ -197,6 +199,7 @@ export function TerminalPanel({
           terminalId={activeTerminalId}
           snapshot={snapshot}
           scrollOffset={scrollOffset}
+          fontSize={fontSize}
           disabled={!activeTerminalId}
           onInput={onInput}
           onResize={onResize}

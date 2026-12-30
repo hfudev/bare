@@ -32,6 +32,7 @@ interface TerminalViewProps {
   terminalId: string | null;
   snapshot: TerminalSnapshot | null;
   scrollOffset: number;
+  fontSize?: number;
   disabled?: boolean;
   onInput: (data: string) => void;
   onResize: (cols: number, rows: number) => void;
@@ -39,7 +40,7 @@ interface TerminalViewProps {
   onClear?: () => void;
 }
 
-const FONT_SIZE = 13;
+const DEFAULT_FONT_SIZE = 13;
 const LINE_HEIGHT_RATIO = 1.45;
 const PADDING_X = 10;
 const PADDING_Y = 8;
@@ -276,6 +277,7 @@ export function TerminalView({
   terminalId,
   snapshot,
   scrollOffset,
+  fontSize = DEFAULT_FONT_SIZE,
   disabled = false,
   onInput,
   onResize,
@@ -295,7 +297,7 @@ export function TerminalView({
   const [fontRevision, setFontRevision] = useState(0);
   const [metrics, setMetrics] = useState(() => ({
     cellWidth: 7.8,
-    cellHeight: Math.ceil(FONT_SIZE * LINE_HEIGHT_RATIO),
+    cellHeight: Math.ceil(fontSize * LINE_HEIGHT_RATIO),
   }));
   const [isDark, setIsDark] = useState(() =>
     window.matchMedia("(prefers-color-scheme: dark)").matches,
@@ -410,7 +412,7 @@ export function TerminalView({
     const measureAndReport = () => {
       const sampleWidth = probe.getBoundingClientRect().width;
       const cellWidth = sampleWidth > 0 ? sampleWidth / 10 : 7.8;
-      const cellHeight = Math.ceil(FONT_SIZE * LINE_HEIGHT_RATIO);
+      const cellHeight = Math.ceil(fontSize * LINE_HEIGHT_RATIO);
       setMetrics((prev) =>
         Math.abs(prev.cellWidth - cellWidth) < 0.01 &&
         prev.cellHeight === cellHeight
@@ -452,7 +454,7 @@ export function TerminalView({
         window.clearTimeout(resizeTimerRef.current);
       }
     };
-  }, [disabled, fontRevision, onResize, snapshot?.terminal_id]);
+  }, [disabled, fontRevision, fontSize, onResize, snapshot?.terminal_id]);
 
   const sendAndSnapToBottom = useCallback(
     (data: string) => {
@@ -685,6 +687,7 @@ export function TerminalView({
     <div
       ref={containerRef}
       className="terminal-viewport"
+      style={{ fontSize: `${fontSize}px` }}
       tabIndex={disabled ? -1 : 0}
       onFocus={() => setFocused(true)}
       onBlur={handleBlur}
@@ -693,7 +696,12 @@ export function TerminalView({
       onKeyDown={handleKeyDown}
       onWheel={handleWheel}
     >
-      <span ref={measureRef} className="terminal-measure" aria-hidden="true">
+      <span
+        ref={measureRef}
+        className="terminal-measure"
+        style={{ fontSize: `${fontSize}px` }}
+        aria-hidden="true"
+      >
         MMMMMMMMMM
       </span>
       <div ref={screenRef} className="terminal-screen">

@@ -219,6 +219,7 @@ export interface EditorSettings {
   formatOnSave: boolean;
   trimTrailingWhitespace: boolean;
   insertFinalNewline: boolean;
+  wordWrap?: boolean;
   theme?: string | null;
   formatters: Record<string, FormatterConfig>;
 }
@@ -434,6 +435,10 @@ export function removePlugin(id: string): Promise<boolean> {
 
 export function setEditorTheme(theme: string | null): Promise<EditorSettings> {
   return invoke<EditorSettings>("set_editor_theme", { theme });
+}
+
+export function setWordWrap(wordWrap: boolean): Promise<EditorSettings> {
+  return invoke<EditorSettings>("set_word_wrap", { wordWrap });
 }
 
 export function lspDidOpen(

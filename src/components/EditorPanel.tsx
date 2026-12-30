@@ -38,6 +38,8 @@ interface EditorPanelProps {
   themes: ThemePlugin[];
   selectedThemeId: string | null;
   activeTheme: ThemePlugin | null;
+  wordWrap: boolean;
+  onToggleWordWrap: () => void;
   lspPanel: LspPanelState | null;
   jumpTarget: JumpTarget | null;
   currentCursorRef: MutableRefObject<LspLocation | null>;
@@ -81,6 +83,8 @@ export function EditorPanel({
   themes,
   selectedThemeId,
   activeTheme,
+  wordWrap,
+  onToggleWordWrap,
   lspPanel,
   jumpTarget,
   currentCursorRef,
@@ -103,6 +107,10 @@ export function EditorPanel({
   const [hierarchyMode, setHierarchyMode] = useState<"callers" | "callees">(
     "callers",
   );
+  const [cursorPos, setCursorPos] = useState<{ line: number; col: number }>({
+    line: 1,
+    col: 1,
+  });
   const callHierarchy =
     lspPanel?.kind === "call-hierarchy" ? lspPanel.data : null;
 
@@ -193,6 +201,14 @@ export function EditorPanel({
               {notice}
             </span>
           ) : null}
+          {activeTab ? (
+            <span
+              className="pane-badge"
+              title={`Line ${cursorPos.line}, Column ${cursorPos.col} (${activeTab.language})`}
+            >
+              Ln {cursorPos.line}, Col {cursorPos.col} · {activeTab.language}
+            </span>
+          ) : null}
           {themes.length > 0 ? (
             <select
               className="theme-select"
@@ -245,8 +261,11 @@ export function EditorPanel({
           content={activeTab.content}
           projectRoot={projectRoot}
           activeTheme={activeTheme}
+          wordWrap={wordWrap}
           jumpTarget={jumpTarget}
           currentCursorRef={currentCursorRef}
+          onCursorPosChange={setCursorPos}
+          onToggleWordWrap={onToggleWordWrap}
           onChange={onChangeContent}
           onSave={onSaveTab}
           onGotoLocation={onGotoLocation}

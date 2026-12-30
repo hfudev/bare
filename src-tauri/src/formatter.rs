@@ -46,6 +46,8 @@ pub struct EditorSettings {
     #[serde(default = "default_true")]
     pub insert_final_newline: bool,
     #[serde(default)]
+    pub word_wrap: bool,
+    #[serde(default)]
     pub theme: Option<String>,
     #[serde(default)]
     pub formatters: BTreeMap<String, FormatterConfig>,
@@ -57,6 +59,7 @@ impl Default for EditorSettings {
             format_on_save: true,
             trim_trailing_whitespace: true,
             insert_final_newline: true,
+            word_wrap: false,
             theme: None,
             formatters: BTreeMap::new(),
         }
@@ -122,6 +125,15 @@ pub fn save_theme_setting(theme: Option<String>) -> Result<EditorSettings, Strin
     let path = settings_path();
     let (mut settings, _) = load_settings_from(&path);
     settings.theme = theme.filter(|id| !id.trim().is_empty());
+    write_settings_file(&path, &settings)?;
+    Ok(settings)
+}
+
+/// Persists the editor `wordWrap` setting in `settings.json`.
+pub fn save_word_wrap_setting(word_wrap: bool) -> Result<EditorSettings, String> {
+    let path = settings_path();
+    let (mut settings, _) = load_settings_from(&path);
+    settings.word_wrap = word_wrap;
     write_settings_file(&path, &settings)?;
     Ok(settings)
 }
