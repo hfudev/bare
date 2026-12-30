@@ -4,12 +4,14 @@ import {
   type MouseEvent,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
 
 import {
+  basename,
   createDirectory,
   createFile,
   deletePath,
@@ -22,6 +24,7 @@ import { copyToClipboard, useDismissMenu } from "../lib/hooks";
 
 interface FileTreeProps {
   projectRoot: string | null;
+  activeBranchLabel?: string | null;
   activeFilePath: string | null;
   onOpenFile: (absPath: string, relPath: string) => void;
   onPathRenamed?: (
@@ -32,6 +35,14 @@ interface FileTreeProps {
   ) => void;
   onPathDeleted?: (absPath: string, isDir: boolean) => void;
 }
+
+interface CachedTreeState {
+  childrenByDir: Record<string, FileEntry[]>;
+  expanded: Record<string, boolean>;
+  focusedPath: string | null;
+}
+
+const MAX_TREE_CACHE = 30;
 
 interface TreeContextMenu {
   x: number;
@@ -59,6 +70,7 @@ function parentDirOf(relPath: string): string {
 
 export function FileTree({
   projectRoot,
+  activeBranchLabel = null,
   activeFilePath,
   onOpenFile,
   onPathRenamed,
@@ -67,6 +79,8 @@ export function FileTree({
   const treeRef = useRef<HTMLDivElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const inlineInputRef = useRef<HTMLInputElement>(null);
+  const cacheRef = useRef<Map<string, CachedTreeState>>(new Map());
+  const cacheRootRef = useRef<string | null>(null);
   const [childrenByDir, setChildrenByDir] = useState<Record<string, FileEntry[]>>({});
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [loading, setLoading] = useState(false);
@@ -85,30 +99,84 @@ export function FileTree({
     [],
   );
 
-  // Reset tree state and load the root folder whenever the active project changes.
-  useEffect(() => {
-    setExpanded({});
-    setFocusedPath(null);
+  // Restore cached tree state immediately on worktree switch and refresh open folders in background.
+  useLayoutEffect(() => {
+    cacheRootRef.current = projectRoot;
     setContextMenu(null);
     setInlineAction(null);
     setError(null);
     if (!projectRoot) {
       setChildrenByDir({});
+      setExpanded({});
+      setFocusedPath(null);
+      setLoading(false);
       return;
     }
 
+    const cached = cacheRef.current.get(projectRoot);
+    if (cached) {
+      // Bump LRU position on hit.
+      cacheRef.current.delete(projectRoot);
+      cacheRef.current.set(projectRoot, cached);
+      setChildrenByDir(cached.childrenByDir);
+      setExpanded(cached.expanded);
+      setFocusedPath(cached.focusedPath);
+      setLoading(false);
+    } else {
+      setChildrenByDir({});
+      setExpanded({});
+      setFocusedPath(null);
+      setLoading(true);
+    }
+
     let cancelled = false;
-    setLoading(true);
-    listDirectory(projectRoot, "")
-      .then((entries) => {
-        if (!cancelled) {
-          setChildrenByDir({ "": entries });
+    const dirsToRefresh = cached
+      ? ["", ...Object.keys(cached.expanded).filter((dir) => cached.expanded[dir])]
+      : [""];
+
+    void Promise.all(
+      dirsToRefresh.map(async (dir) => {
+        const entries = await listDirectory(projectRoot, dir);
+        return [dir, entries] as const;
+      }),
+    )
+      .then((results) => {
+        if (cancelled) {
+          return;
         }
+        const refreshed: Record<string, FileEntry[]> = {};
+        for (const [dir, entries] of results) {
+          refreshed[dir] = entries;
+        }
+        setChildrenByDir((prev) => (cached ? { ...prev, ...refreshed } : refreshed));
       })
       .catch((err) => {
         if (!cancelled) {
-          setError(errorMessage(err));
-          setChildrenByDir({});
+          if (cached) {
+            // Re-fetch individual directories so one removed subfolder doesn't blank the cache.
+            void Promise.allSettled(
+              dirsToRefresh.map(async (dir) => {
+                const entries = await listDirectory(projectRoot, dir);
+                return [dir, entries] as const;
+              }),
+            ).then((settled) => {
+              if (cancelled) {
+                return;
+              }
+              const refreshed: Record<string, FileEntry[]> = {};
+              for (const result of settled) {
+                if (result.status === "fulfilled") {
+                  refreshed[result.value[0]] = result.value[1];
+                }
+              }
+              if (Object.keys(refreshed).length > 0) {
+                setChildrenByDir(refreshed);
+              }
+            });
+          } else {
+            setError(errorMessage(err));
+            setChildrenByDir({});
+          }
         }
       })
       .finally(() => {
@@ -121,6 +189,22 @@ export function FileTree({
       cancelled = true;
     };
   }, [projectRoot]);
+
+  // Persist per-root tree state only when it belongs to the currently active root.
+  useEffect(() => {
+    if (!projectRoot || cacheRootRef.current !== projectRoot) {
+      return;
+    }
+    const cache = cacheRef.current;
+    cache.delete(projectRoot);
+    cache.set(projectRoot, { childrenByDir, expanded, focusedPath });
+    if (cache.size > MAX_TREE_CACHE) {
+      const oldest = cache.keys().next().value;
+      if (oldest !== undefined) {
+        cache.delete(oldest);
+      }
+    }
+  }, [childrenByDir, expanded, focusedPath, projectRoot]);
 
   useEffect(() => {
     if (inlineAction) {
@@ -452,8 +536,12 @@ export function FileTree({
   return (
     <div className="file-tree-wrap">
       <div className="explorer-toolbar">
-        <span className="explorer-meta">
-          {loading ? "Loading…" : "Files"}
+        <span className="explorer-meta" title={projectRoot}>
+          {loading
+            ? "Loading…"
+            : activeBranchLabel
+              ? `${basename(projectRoot)} · ${activeBranchLabel}`
+              : basename(projectRoot)}
         </span>
         <div className="header-actions">
           <button

@@ -369,6 +369,173 @@
     color: var(--fg-secondary);
   }
 
+  .project-group {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+
+  .project-disclosure {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    align-self: stretch;
+    min-inline-size: 20px;
+    padding-inline: 4px 0;
+    border: 0;
+    border-radius: 6px 0 0 6px;
+    background: transparent;
+    color: var(--fg-muted);
+    font-size: 10px;
+    cursor: pointer;
+  }
+
+  .project-disclosure:hover {
+    color: var(--fg-primary);
+  }
+
+  .project-disclosure:focus-visible,
+  .project-select:focus-visible,
+  .project-close:focus-visible,
+  .worktree-select:focus-visible,
+  .worktree-close:focus-visible {
+    outline: 2px solid var(--accent-color);
+    outline-offset: -2px;
+  }
+
+  .project-select--grouped {
+    padding-inline-start: 2px;
+  }
+
+  .project-wt-count {
+    padding-inline: 4px;
+    border: 1px solid var(--border-color);
+    border-radius: 999px;
+    font-family: var(--font-mono);
+    font-size: 9.5px;
+    line-height: 1.4;
+    color: var(--fg-muted);
+  }
+
+  .worktree-list {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    margin-inline-start: 11px;
+    padding-inline-start: 7px;
+    padding-block: 1px 2px;
+    border-inline-start: 1px solid var(--border-color);
+  }
+
+  .worktree-item {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    border-radius: 5px;
+    color: var(--fg-secondary);
+  }
+
+  .worktree-item:hover {
+    background-color: var(--bg-subtle);
+    color: var(--fg-primary);
+  }
+
+  .worktree-item--active {
+    background-color: color-mix(in srgb, var(--accent-color) 10%, var(--bg-subtle));
+    color: var(--fg-primary);
+  }
+
+  .worktree-select {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    gap: 6px;
+    min-inline-size: 0;
+    min-block-size: 24px;
+    padding-block: 2px;
+    padding-inline: 6px 4px;
+    border: 0;
+    border-radius: 5px;
+    background: transparent;
+    font-size: 11.5px;
+    text-align: start;
+    cursor: pointer;
+  }
+
+  .worktree-dot {
+    inline-size: 5px;
+    block-size: 5px;
+    border-radius: 50%;
+    border: 1px solid var(--fg-muted);
+    background-color: transparent;
+    flex-shrink: 0;
+  }
+
+  .worktree-dot--open {
+    border-color: var(--fg-secondary);
+    background-color: var(--fg-secondary);
+  }
+
+  .worktree-dot--active {
+    border-color: var(--status-ok);
+    background-color: var(--status-ok);
+  }
+
+  .worktree-name {
+    font-weight: 500;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    flex-shrink: 0;
+    max-inline-size: 52%;
+  }
+
+  .worktree-item--active .worktree-name {
+    font-weight: 600;
+  }
+
+  .worktree-branch {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    color: var(--fg-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-inline-size: 0;
+    flex: 1;
+  }
+
+  .worktree-term-count {
+    min-inline-size: 14px;
+    padding-inline: 3px;
+    border: 1px solid var(--border-color);
+    border-radius: 999px;
+    font-family: var(--font-mono);
+    font-size: 9.5px;
+    line-height: 1.35;
+    text-align: center;
+    color: var(--fg-muted);
+    flex-shrink: 0;
+  }
+
+  .worktree-close {
+    padding: 2px 5px;
+    margin-inline-end: 2px;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--fg-muted);
+    font-size: 12px;
+    cursor: pointer;
+    opacity: 0.7;
+  }
+
+  .worktree-close:hover:not(:disabled) {
+    background-color: var(--bg-pane);
+    color: var(--fg-primary);
+    opacity: 1;
+  }
+
   .project-item:hover {
     background-color: var(--bg-subtle);
   }
@@ -708,7 +875,7 @@
   .project-section {
     display: flex;
     flex-direction: column;
-    max-block-size: 38%;
+    max-block-size: 44%;
     min-block-size: 0;
     border-block-end: 1px solid var(--border-color);
   }
@@ -766,6 +933,10 @@
     font-size: 10.5px;
     color: var(--fg-muted);
     font-family: var(--font-mono);
+    min-inline-size: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .explorer-empty {

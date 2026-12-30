@@ -100,6 +100,11 @@ export function QuickOpenDialog({
     inputRef.current?.focus();
   });
 
+  // Clear cached file index whenever switching projects/worktrees.
+  useEffect(() => {
+    setFiles([]);
+  }, [projectRoot]);
+
   // Load `.gitignore`-aware project file index each time the palette opens.
   useEffect(() => {
     if (!open || !projectRoot) {

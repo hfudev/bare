@@ -57,6 +57,11 @@ export function ProjectSearch({
   }, [focusSeq]);
 
   useEffect(() => {
+    setResponse(null);
+    setError(null);
+  }, [projectRoot]);
+
+  useEffect(() => {
     if (!projectRoot || !query.trim()) {
       setResponse(null);
       setSearching(false);

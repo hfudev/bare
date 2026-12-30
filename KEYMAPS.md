@@ -19,9 +19,12 @@
 
 | Feature | Shortcut / Entry |
 | --- | --- |
-| Switch to project 1–9 | `Mod+1..9` |
-| Switch to previous / next project (wrap) | `Mod+↑` / `Mod+↓` |
+| Switch to project / repo group 1–9 | `Mod+1..9` |
+| Switch to previous / next open project or worktree (wrap) | `Mod+↑` / `Mod+↓` |
+| Expand/collapse multi-worktree repo and jump to worktree | Sidebar repo chevron / worktree row click |
 | Resize sidebar width / terminal height | Drag splitter (double-click to reset) |
+
+When a Git repository has more than one selectable worktree, all linked worktrees group under one collapsible sidebar node showing each worktree's name and branch (or detached short SHA). Clicking a worktree switches the file tree, Quick Open, Project Search, LSP, Formatter, and terminals immediately to that worktree without creating duplicate sidebar rows. Single-worktree repos and non-git directories remain flat.
 
 ## Editor & Tabs
 

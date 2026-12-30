@@ -2,6 +2,7 @@ import {
   type CSSProperties,
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -29,12 +30,14 @@ import {
   errorMessage,
   formatDocument,
   getEditorSettings,
+  type GitWorktreeInfo,
   isMacPlatform,
   killTerminal,
   listenLspDiagnostics,
   listenMenuActions,
   listenOpenTargets,
   listenTerminalSnapshots,
+  listGitWorktrees,
   listPlugins,
   listProjects,
   listTerminals,
@@ -86,6 +89,16 @@ import {
 } from "./lib/keymaps";
 import { detectLanguageId } from "./lib/languages";
 import { applyThemePlugin } from "./lib/themes";
+import {
+  activeWorktreeContext,
+  buildSidebarProjectGroups,
+  mergeWorktreeInfoMap,
+  normalizePath,
+  orderedOpenProjects,
+  selectNextProjectAfterClose,
+  selectRefreshProbePaths,
+  type SidebarProjectGroup,
+} from "./lib/worktreeGroups";
 
 interface ProjectEditorState {
   tabs: EditorTab[];
@@ -182,6 +195,9 @@ export function App() {
   const [error, setError] = useState<string | null>(null);
 
   const [projects, setProjects] = useState<ProjectInfo[]>([]);
+  const [worktreesByRepo, setWorktreesByRepo] = useState<
+    Record<string, GitWorktreeInfo>
+  >({});
   const [terminalState, setTerminalState] = useState<TerminalControllerState>(
     INITIAL_TERMINAL_CONTROLLER_STATE,
   );
@@ -243,6 +259,13 @@ export function App() {
   editorByProjectRef.current = editorByProject;
   const projectsRef = useRef(projects);
   projectsRef.current = projects;
+  const worktreesByRepoRef = useRef(worktreesByRepo);
+  worktreesByRepoRef.current = worktreesByRepo;
+  const lastActiveProjectByRepoRef = useRef<Record<string, string>>({});
+  const worktreeRefreshSeqRef = useRef(0);
+  const worktreeRefreshInFlightRef = useRef(false);
+  const worktreeSwitchSeqRef = useRef(0);
+  const sidebarGroupsRef = useRef<SidebarProjectGroup[]>([]);
   const terminalsRef = useRef(terminals);
   terminalsRef.current = terminals;
   const controllerRef = useRef<TerminalSessionController | null>(null);
@@ -427,6 +450,104 @@ export function App() {
     return nextProjects;
   }, []);
 
+  const refreshWorktrees = useCallback(
+    async (
+      targetProjects?: ProjectInfo[],
+      onlyRepoRoot?: string,
+      options?: { dedupe?: boolean },
+    ) => {
+      if (options?.dedupe && worktreeRefreshInFlightRef.current) {
+        return;
+      }
+      const list = targetProjects ?? projectsRef.current;
+      if (list.length === 0) {
+        setWorktreesByRepo((prev) => (Object.keys(prev).length === 0 ? prev : {}));
+        return;
+      }
+
+      const seq = ++worktreeRefreshSeqRef.current;
+      const isFullRefresh = !onlyRepoRoot;
+      if (isFullRefresh) {
+        worktreeRefreshInFlightRef.current = true;
+      }
+
+      try {
+        const snapshotMap = worktreesByRepoRef.current;
+        let probePaths: string[];
+        if (onlyRepoRoot) {
+          const normTarget = normalizePath(onlyRepoRoot);
+          const known = snapshotMap[normTarget];
+          const knownPaths = known
+            ? new Set(known.worktrees.map((wt) => normalizePath(wt.path)))
+            : null;
+          const matched = knownPaths
+            ? list.filter((p) => knownPaths.has(normalizePath(p.root_path)))
+            : list.filter((p) => normalizePath(p.root_path) === normTarget);
+          const activeMatch = matched.find(
+            (p) => p.id === activeProjectIdRef.current,
+          );
+          const chosen = activeMatch ?? matched[0];
+          probePaths = chosen ? [chosen.root_path] : [];
+        } else {
+          probePaths = selectRefreshProbePaths(
+            list,
+            snapshotMap,
+            activeProjectIdRef.current,
+          );
+        }
+
+        if (probePaths.length === 0) {
+          return;
+        }
+
+        const probedResults = await Promise.all(
+          probePaths.map(async (probePath) => {
+            const info = await listGitWorktrees(probePath).catch(() => null);
+            if (info) {
+              return { probePath, info };
+            }
+            // If a known repo probe failed (e.g. deleted worktree), retry an open sibling.
+            const normProbe = normalizePath(probePath);
+            const knownEntry = Object.entries(snapshotMap).find(([, entry]) =>
+              entry.worktrees.some((wt) => normalizePath(wt.path) === normProbe),
+            );
+            if (knownEntry) {
+              const knownPaths = new Set(
+                knownEntry[1].worktrees.map((wt) => normalizePath(wt.path)),
+              );
+              const fallback = list.find(
+                (p) =>
+                  normalizePath(p.root_path) !== normProbe &&
+                  knownPaths.has(normalizePath(p.root_path)),
+              );
+              if (fallback) {
+                const retryInfo = await listGitWorktrees(fallback.root_path).catch(
+                  () => null,
+                );
+                if (retryInfo) {
+                  return { probePath: fallback.root_path, info: retryInfo };
+                }
+              }
+            }
+            return { probePath, info: null };
+          }),
+        );
+
+        if (seq !== worktreeRefreshSeqRef.current && isFullRefresh) {
+          return;
+        }
+        setWorktreesByRepo((prev) =>
+          mergeWorktreeInfoMap(prev, probedResults, projectsRef.current),
+        );
+      } finally {
+        if (isFullRefresh) {
+          worktreeRefreshInFlightRef.current = false;
+        }
+      }
+    },
+    [],
+  );
+
   const restoreProjectEditorTabs = useCallback(
     (project: ProjectInfo) => {
       if (restoredProjectsRef.current.has(project.id)) {
@@ -558,6 +679,7 @@ export function App() {
         }
         setProjects(nextProjects);
         controller.seedProjects(nextProjects);
+        void refreshWorktrees(nextProjects);
         const first = nextProjects[0] ?? null;
         await loadProject(first);
       } catch (err) {
@@ -575,7 +697,7 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [applyLoadedSettings, getTerminalController, loadProject]);
+  }, [applyLoadedSettings, getTerminalController, loadProject, refreshWorktrees]);
 
   const handleOpenFile = useCallback(
     async (
@@ -1271,6 +1393,15 @@ export function App() {
     };
   }, [activeProjectId, showNotice, updateTab]);
 
+  // Refresh Git worktree lists on window focus so added or removed worktrees appear live.
+  useEffect(() => {
+    const onFocus = () => {
+      void refreshWorktrees(undefined, undefined, { dedupe: true });
+    };
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [refreshWorktrees]);
+
   const handleOpenPath = useCallback(
     async (rawPath: string): Promise<boolean> => {
       setBusy(true);
@@ -1279,6 +1410,7 @@ export function App() {
         const opened = await openProject(rawPath);
         const nextProjects = await refreshProjects();
         getTerminalController().seedProjects(nextProjects);
+        void refreshWorktrees(nextProjects);
         const target =
           nextProjects.find((item) => item.id === opened.id) ?? opened;
         await loadProject(target);
@@ -1290,7 +1422,7 @@ export function App() {
         setBusy(false);
       }
     },
-    [getTerminalController, loadProject, refreshProjects],
+    [getTerminalController, loadProject, refreshProjects, refreshWorktrees],
   );
 
   const handleOpenPicker = useCallback(async () => {
@@ -1306,6 +1438,7 @@ export function App() {
 
   const handleSelectProject = useCallback(
     async (projectId: string) => {
+      worktreeSwitchSeqRef.current += 1;
       if (projectId === activeProjectIdRef.current) {
         return;
       }
@@ -1324,46 +1457,115 @@ export function App() {
     [loadProject],
   );
 
-  const handleCloseProject = useCallback(
-    async (projectId: string) => {
-      const closingTabs =
-        editorByProjectRef.current[projectId]?.tabs ?? [];
+  const handleSelectWorktree = useCallback(
+    async (worktreePath: string) => {
+      const normPath = normalizePath(worktreePath);
+      const existing = projectsRef.current.find(
+        (item) => normalizePath(item.root_path) === normPath,
+      );
+      if (existing) {
+        await handleSelectProject(existing.id);
+        return;
+      }
+
+      const switchSeq = ++worktreeSwitchSeqRef.current;
+      setError(null);
+      setLspPanel(null);
+      try {
+        const opened = await openProject(worktreePath);
+        const nextProjects = await refreshProjects();
+        getTerminalController().seedProjects(nextProjects);
+        if (worktreeSwitchSeqRef.current !== switchSeq) {
+          return;
+        }
+        const target =
+          nextProjects.find((item) => item.id === opened.id) ?? opened;
+        await loadProject(target);
+        void refreshWorktrees(nextProjects);
+      } catch (err) {
+        if (worktreeSwitchSeqRef.current === switchSeq) {
+          setError(errorMessage(err));
+        }
+      }
+    },
+    [
+      getTerminalController,
+      handleSelectProject,
+      loadProject,
+      refreshProjects,
+      refreshWorktrees,
+    ],
+  );
+
+  const handleCloseProjects = useCallback(
+    async (projectIds: string[], displayName: string, isRepoGroup: boolean) => {
+      const uniqueIds = Array.from(new Set(projectIds));
+      if (uniqueIds.length === 0) {
+        return;
+      }
+      const closingTabs = uniqueIds.flatMap(
+        (id) => editorByProjectRef.current[id]?.tabs ?? [],
+      );
       const dirtyCount = closingTabs.filter((tab) => tab.dirty).length;
       if (dirtyCount > 0) {
-        const project = projectsRef.current.find((item) => item.id === projectId);
-        const name = project?.name ?? "project";
+        const subject = isRepoGroup ? `Repository "${displayName}"` : `Project "${displayName}"`;
         if (
           !window.confirm(
-            `Project "${name}" has ${dirtyCount} unsaved file(s). Close anyway?`,
+            `${subject} has ${dirtyCount} unsaved file(s). Close anyway?`,
           )
         ) {
           return;
         }
       }
+
+      const nextTarget = selectNextProjectAfterClose(
+        uniqueIds,
+        projectsRef.current,
+        sidebarGroupsRef.current,
+        activeProjectIdRef.current,
+      );
+
       setBusy(true);
       setError(null);
       try {
-        const wasActive = projectId === activeProjectIdRef.current;
-        await closeProject(projectId, true);
-        getTerminalController().onProjectClosed(projectId);
+        const wasActive =
+          activeProjectIdRef.current !== null &&
+          uniqueIds.includes(activeProjectIdRef.current);
+        for (const id of uniqueIds) {
+          await closeProject(id, true);
+          getTerminalController().onProjectClosed(id);
+        }
         for (const tab of closingTabs) {
           disposeTabLsp(tab.path);
         }
         setEditorByProject((prev) => {
           const next = { ...prev };
-          delete next[projectId];
+          for (const id of uniqueIds) {
+            delete next[id];
+          }
           return next;
         });
-        delete jumpHistoryRef.current[projectId];
-        delete closedTabsRef.current[projectId];
-        restoredProjectsRef.current.delete(projectId);
+        for (const id of uniqueIds) {
+          delete jumpHistoryRef.current[id];
+          delete closedTabsRef.current[id];
+          restoredProjectsRef.current.delete(id);
+        }
         if (wasActive) {
           setLspPanel(null);
         }
         const nextProjects = await refreshProjects();
         getTerminalController().seedProjects(nextProjects);
+        setWorktreesByRepo((prev) =>
+          mergeWorktreeInfoMap(prev, [], nextProjects),
+        );
+        void refreshWorktrees(nextProjects);
         if (wasActive) {
-          await loadProject(nextProjects[0] ?? null);
+          const resolvedNext = nextTarget
+            ? (nextProjects.find((item) => item.id === nextTarget.id) ??
+              nextProjects[0] ??
+              null)
+            : (nextProjects[0] ?? null);
+          await loadProject(resolvedNext);
         }
       } catch (err) {
         setError(errorMessage(err));
@@ -1371,7 +1573,13 @@ export function App() {
         setBusy(false);
       }
     },
-    [getTerminalController, loadProject, refreshProjects],
+    [
+      disposeTabLsp,
+      getTerminalController,
+      loadProject,
+      refreshProjects,
+      refreshWorktrees,
+    ],
   );
 
   const handleCreateTerminal = useCallback(async () => {
@@ -1519,6 +1727,25 @@ export function App() {
 
   const activeProject =
     projects.find((project) => project.id === activeProjectId) ?? null;
+  const activeWorktree = useMemo(
+    () => activeWorktreeContext(activeProject, worktreesByRepo),
+    [activeProject, worktreesByRepo],
+  );
+  if (activeWorktree && activeProject) {
+    lastActiveProjectByRepoRef.current[activeWorktree.repoRoot] =
+      activeProject.id;
+  }
+  const sidebarGroups = useMemo(
+    () =>
+      buildSidebarProjectGroups(
+        projects,
+        worktreesByRepo,
+        activeProjectId,
+        lastActiveProjectByRepoRef.current,
+      ),
+    [activeProjectId, projects, worktreesByRepo],
+  );
+  sidebarGroupsRef.current = sidebarGroups;
   const activeEditorState = activeProjectId
     ? (editorByProject[activeProjectId] ?? EMPTY_EDITOR_STATE)
     : EMPTY_EDITOR_STATE;
@@ -1536,7 +1763,7 @@ export function App() {
     (action: AppAction) => {
       if (typeof action !== "string") {
         if (action.type === "select-project") {
-          const target = projectsRef.current[action.index];
+          const target = sidebarGroupsRef.current[action.index]?.primaryProject;
           if (target && target.id !== activeProjectIdRef.current) {
             void handleSelectProject(target.id);
           }
@@ -1660,7 +1887,7 @@ export function App() {
           break;
         case "prev-project":
         case "next-project": {
-          const list = projectsRef.current;
+          const list = orderedOpenProjects(sidebarGroupsRef.current);
           if (list.length <= 1) {
             return;
           }
@@ -1784,19 +2011,33 @@ export function App() {
         {sidebarOpen ? (
           <>
             <ProjectSidebar
-              projects={projects}
-              activeProjectId={activeProjectId}
+              projectGroups={sidebarGroups}
               activeProjectRoot={activeProject?.root_path ?? null}
+              activeWorktreeBranch={activeWorktree?.branchLabel || null}
               activeFilePath={activeEditorState.activePath}
               sidebarMode={sidebarMode}
               searchFocusSeq={searchFocusSeq}
               pathFormOpen={pathFormOpen}
               busy={busy}
               onSelectProject={(id) => void handleSelectProject(id)}
+              onSelectWorktree={(wtPath) => void handleSelectWorktree(wtPath)}
+              onRefreshRepoWorktrees={(repoRoot) =>
+                void refreshWorktrees(undefined, repoRoot)
+              }
               onOpenPicker={() => void handleOpenPicker()}
               onTogglePathForm={setPathFormOpen}
               onOpenPath={handleOpenPath}
-              onCloseProject={(id) => void handleCloseProject(id)}
+              onCloseProject={(id) => {
+                const target = projectsRef.current.find((item) => item.id === id);
+                void handleCloseProjects([id], target?.name ?? "project", false);
+              }}
+              onCloseGroup={(group) =>
+                void handleCloseProjects(
+                  group.openProjects.map((item) => item.id),
+                  group.name,
+                  true,
+                )
+              }
               onSidebarModeChange={(mode) => {
                 setSidebarMode(mode);
                 if (mode === "search") {

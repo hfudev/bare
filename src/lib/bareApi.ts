@@ -27,6 +27,24 @@ export interface ProjectInfo {
   terminal_count: number;
 }
 
+export interface GitWorktree {
+  path: string;
+  name: string;
+  branch: string | null;
+  head: string | null;
+  is_main: boolean;
+  is_bare: boolean;
+  is_detached: boolean;
+  is_prunable: boolean;
+  exists: boolean;
+}
+
+export interface GitWorktreeInfo {
+  repo_root: string;
+  repo_name: string;
+  worktrees: GitWorktree[];
+}
+
 export interface TerminalInfo {
   id: string;
   project_id: string;
@@ -236,6 +254,12 @@ export interface FormatResult {
   changed: boolean;
   formatter_used: string | null;
   warning: string | null;
+}
+
+export function listGitWorktrees(
+  projectRoot: string,
+): Promise<GitWorktreeInfo | null> {
+  return invoke<GitWorktreeInfo | null>("list_git_worktrees", { projectRoot });
 }
 
 export function listDirectory(
