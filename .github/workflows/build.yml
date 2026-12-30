@@ -13,12 +13,19 @@ on:
         required: false
         type: boolean
         default: false
+  workflow_call:
+    inputs:
+      release_tag:
+        description: "Release tag to build and publish (e.g. v0.2.0)"
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ inputs.release_tag || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -26,6 +33,8 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.release_tag || '' }}
 
       - uses: pnpm/action-setup@v4
         with:
@@ -72,9 +81,11 @@ jobs:
 
   macos-x64:
     runs-on: macos-15
-    if: (github.event_name == 'workflow_dispatch' && inputs.build_intel) || startsWith(github.ref, 'refs/tags/v')
+    if: (github.event_name == 'workflow_dispatch' && inputs.build_intel) || startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != ''
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.release_tag || '' }}
 
       - uses: pnpm/action-setup@v4
         with:
@@ -112,7 +123,7 @@ jobs:
   release:
     runs-on: ubuntu-latest
     needs: [macos-arm64, macos-x64]
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != ''
     permissions:
       contents: write
     steps:
@@ -131,14 +142,37 @@ jobs:
           (cd dist && sha256sum Bare-macos-*.dmg Bare-macos-*.tar.gz > SHA256SUMS.txt)
           cat dist/SHA256SUMS.txt
 
+      - name: Resolve release tag and notes
+        id: meta
+        run: |
+          TAG="${{ inputs.release_tag || github.ref_name }}"
+          VERSION="${TAG#v}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          if [ -f CHANGELOG.md ]; then
+            awk -v tag="$TAG" '
+              $0 ~ "^## " tag "([[:space:]]|$)" { found=1; next }
+              found && /^## / { exit }
+              found { print }
+            ' CHANGELOG.md > release_notes.md
+          fi
+          if [ -s release_notes.md ]; then
+            echo "has_notes=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_notes=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          body_path: ${{ steps.meta.outputs.has_notes == 'true' && 'release_notes.md' || '' }}
+          generate_release_notes: ${{ steps.meta.outputs.has_notes != 'true' }}
           files: dist/*
 
       - name: Update Homebrew Cask
         run: |
-          VERSION="${GITHUB_REF_NAME#v}"
+          VERSION="${{ steps.meta.outputs.version }}"
           ARM_SHA="$(sha256sum dist/Bare-macos-arm64.dmg | awk '{print $1}')"
           X64_SHA="$(sha256sum dist/Bare-macos-x64.dmg | awk '{print $1}')"
           bash scripts/update-cask.sh "$VERSION" "$ARM_SHA" "$X64_SHA"

@@ -1,0 +1,71 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      increment:
+        description: "Version increment (AUTO infers from Conventional Commits)"
+        required: true
+        type: choice
+        default: AUTO
+        options:
+          - AUTO
+          - PATCH
+          - MINOR
+          - MAJOR
+      manual_version:
+        description: "Optional explicit version (e.g. 0.2.0), overrides increment"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  bump:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.bump.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Commitizen
+        run: python -m pip install --upgrade commitizen
+
+      - name: Bump version, update CHANGELOG.md, and push tag
+        id: bump
+        env:
+          INPUT_INCREMENT: ${{ inputs.increment }}
+          INPUT_MANUAL_VERSION: ${{ inputs.manual_version }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          ARGS=(bump --yes --check-consistency)
+          if [ -n "$INPUT_MANUAL_VERSION" ]; then
+            ARGS+=(--allow-no-commit "${INPUT_MANUAL_VERSION#v}")
+          elif [ "$INPUT_INCREMENT" != "AUTO" ]; then
+            ARGS+=(--increment "$INPUT_INCREMENT")
+          fi
+
+          cz "${ARGS[@]}"
+
+          TAG="$(git describe --tags --exact-match HEAD)"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          git push origin HEAD:main "$TAG"
+
+  build-and-publish:
+    needs: bump
+    permissions:
+      contents: write
+    uses: ./.github/workflows/build.yml
+    with:
+      release_tag: ${{ needs.bump.outputs.tag }}
