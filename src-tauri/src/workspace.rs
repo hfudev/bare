@@ -7,6 +7,7 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 use ignore::WalkBuilder;
+use regex::RegexBuilder;
 use serde::Serialize;
 
 const DEFAULT_FILE_LIMIT: usize = 5_000;
@@ -231,11 +232,81 @@ pub fn list_project_files(root_path: &str, limit: Option<usize>) -> Result<Vec<P
     Ok(files)
 }
 
-/// Searches non-binary text files under `root_path` honoring `.gitignore` rules.
+fn glob_match_ci(pattern: &str, text: &str) -> bool {
+    let p: Vec<char> = pattern.to_lowercase().chars().collect();
+    let t: Vec<char> = text.to_lowercase().chars().collect();
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let mut star_pi: Option<usize> = None;
+    let mut star_ti: usize = 0;
+
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star_pi = Some(pi);
+            star_ti = ti;
+            pi += 1;
+        } else if let Some(sp) = star_pi {
+            pi = sp + 1;
+            star_ti += 1;
+            ti = star_ti;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+fn pattern_matches_rel_path(raw_pattern: &str, rel_path: &str) -> bool {
+    let pattern = raw_pattern.trim();
+    if pattern.is_empty() {
+        return false;
+    }
+    let basename = rel_path.rsplit('/').next().unwrap_or(rel_path);
+    if pattern.contains(['*', '?']) {
+        glob_match_ci(pattern, rel_path) || glob_match_ci(pattern, basename)
+    } else {
+        rel_path.to_lowercase().contains(&pattern.to_lowercase())
+    }
+}
+
+fn matches_file_filter(rel_path: &str, filter: &str) -> bool {
+    let mut includes = Vec::new();
+    let mut excludes = Vec::new();
+    for part in filter.split(',') {
+        let trimmed = part.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(neg) = trimmed.strip_prefix('!') {
+            if !neg.trim().is_empty() {
+                excludes.push(neg.trim());
+            }
+        } else {
+            includes.push(trimmed);
+        }
+    }
+    if !includes.is_empty() && !includes.iter().any(|p| pattern_matches_rel_path(p, rel_path)) {
+        return false;
+    }
+    if excludes.iter().any(|p| pattern_matches_rel_path(p, rel_path)) {
+        return false;
+    }
+    true
+}
+
+/// Searches non-binary text files under `root_path` honoring `.gitignore` rules, optional regex,
+/// and comma-separated include/exclude file filters (e.g. `*.rs, src/, !*.md`).
 pub fn search_project_text(
     root_path: &str,
     query: &str,
     case_sensitive: bool,
+    use_regex: bool,
+    include_glob: Option<&str>,
     max_results: Option<usize>,
 ) -> Result<SearchResponse, String> {
     if query.is_empty() {
@@ -246,6 +317,19 @@ pub fn search_project_text(
         });
     }
 
+    let compiled_regex = if use_regex {
+        Some(
+            RegexBuilder::new(query)
+                .case_insensitive(!case_sensitive)
+                .build()
+                .map_err(|err| format!("invalid regex: {err}"))?,
+        )
+    } else {
+        None
+    };
+
+    let filter = include_glob.map(str::trim).filter(|s| !s.is_empty());
+
     let root = fs::canonicalize(root_path)
         .map_err(|err| format!("invalid project root {root_path}: {err}"))?;
     if !root.is_dir() {
@@ -253,7 +337,7 @@ pub fn search_project_text(
     }
 
     let cap = max_results.unwrap_or(DEFAULT_SEARCH_LIMIT).max(1);
-    let needle_lower = (!case_sensitive).then(|| query.to_lowercase());
+    let needle_lower = (!case_sensitive && !use_regex).then(|| query.to_lowercase());
     let mut matches = Vec::new();
     let mut truncated = false;
     let mut files_searched = 0usize;
@@ -267,6 +351,13 @@ pub fn search_project_text(
         }
 
         let path = entry.path();
+        let rel_path = to_rel_path(&root, path);
+        if let Some(active_filter) = filter
+            && !matches_file_filter(&rel_path, active_filter)
+        {
+            continue;
+        }
+
         let Ok(meta) = entry.metadata() else {
             continue;
         };
@@ -285,11 +376,16 @@ pub fn search_project_text(
         };
 
         files_searched += 1;
-        let rel_path = to_rel_path(&root, path);
         let abs_path = path.display().to_string();
 
         for (idx, line) in text.lines().enumerate() {
-            let found = if let Some(ref lower_query) = needle_lower {
+            let found = if let Some(ref re) = compiled_regex {
+                re.find(line).map(|m| {
+                    let start = line[..m.start()].encode_utf16().count();
+                    let len = line[m.start()..m.end()].encode_utf16().count();
+                    (start, len)
+                })
+            } else if let Some(ref lower_query) = needle_lower {
                 find_utf16_case_insensitive(line, lower_query)
             } else {
                 line.find(query).map(|byte_start| {
@@ -666,14 +762,41 @@ mod tests {
         assert!(!rels.contains(&"build/out.txt"));
 
         let search =
-            search_project_text(&root_str, "needle", false, None).expect("case-insensitive search");
+            search_project_text(&root_str, "needle", false, false, None, None)
+                .expect("case-insensitive search");
         assert_eq!(search.matches.len(), 1);
         assert_eq!(search.matches[0].rel_path, "src/main.rs");
         assert_eq!(search.matches[0].line, 1);
 
         let exact =
-            search_project_text(&root_str, "needle", true, None).expect("case-sensitive search");
+            search_project_text(&root_str, "needle", true, false, None, None)
+                .expect("case-sensitive search");
         assert!(exact.matches.is_empty());
+
+        let regex_res =
+            search_project_text(&root_str, r"N\w+e", true, true, None, None)
+                .expect("regex search");
+        assert_eq!(regex_res.matches.len(), 1);
+        assert!(search_project_text(&root_str, "[unclosed", false, true, None, None).is_err());
+
+        fs::write(root.join("README.md"), "Needle in docs\n").expect("write README.md");
+        let filtered_rs =
+            search_project_text(&root_str, "needle", false, false, Some("*.rs"), None)
+                .expect("glob include");
+        assert_eq!(filtered_rs.matches.len(), 1);
+        assert_eq!(filtered_rs.matches[0].rel_path, "src/main.rs");
+
+        let filtered_excl =
+            search_project_text(&root_str, "needle", false, false, Some("src/, !*.md"), None)
+                .expect("include and exclude");
+        assert_eq!(filtered_excl.matches.len(), 1);
+        assert_eq!(filtered_excl.matches[0].rel_path, "src/main.rs");
+
+        let filtered_no_md =
+            search_project_text(&root_str, "needle", false, false, Some("!*.md"), None)
+                .expect("exclude md");
+        assert_eq!(filtered_no_md.matches.len(), 1);
+        assert_eq!(filtered_no_md.matches[0].rel_path, "src/main.rs");
 
         // Guard against directory traversal.
         assert!(list_directory(&root_str, "../").is_err());

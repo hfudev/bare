@@ -864,6 +864,13 @@
     border-block-end: 1px solid var(--border-color);
   }
 
+  .search-filter-row {
+    display: flex;
+    gap: 4px;
+    padding: 5px 8px;
+    border-block-end: 1px solid var(--border-color);
+  }
+
   .search-input {
     flex: 1;
     min-inline-size: 0;

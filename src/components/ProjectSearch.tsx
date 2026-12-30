@@ -41,6 +41,8 @@ export function ProjectSearch({
 }: ProjectSearchProps) {
   const [query, setQuery] = useState("");
   const [caseSensitive, setCaseSensitive] = useState(false);
+  const [useRegex, setUseRegex] = useState(false);
+  const [includeGlob, setIncludeGlob] = useState("");
   const [response, setResponse] = useState<SearchResponse | null>(null);
   const [searching, setSearching] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -64,7 +66,7 @@ export function ProjectSearch({
     const timer = window.setTimeout(() => {
       setSearching(true);
       setError(null);
-      searchProjectText(projectRoot, query, caseSensitive)
+      searchProjectText(projectRoot, query, caseSensitive, useRegex, includeGlob)
         .then((res) => {
           if (requestSeqRef.current === reqId) {
             setResponse(res);
@@ -85,7 +87,7 @@ export function ProjectSearch({
     return () => {
       window.clearTimeout(timer);
     };
-  }, [caseSensitive, projectRoot, query]);
+  }, [caseSensitive, includeGlob, projectRoot, query, useRegex]);
 
   const grouped = useMemo(() => {
     const map = new Map<string, SearchMatch[]>();
@@ -131,6 +133,27 @@ export function ProjectSearch({
         >
           Aa
         </button>
+        <button
+          type="button"
+          className={
+            useRegex ? "mini-button mini-button--accent" : "mini-button"
+          }
+          onClick={() => setUseRegex((prev) => !prev)}
+          title="Use regular expression"
+          aria-pressed={useRegex}
+        >
+          .*
+        </button>
+      </div>
+      <div className="search-filter-row">
+        <input
+          type="text"
+          className="search-input"
+          aria-label="Filter files to include"
+          placeholder="Files to include (e.g. *.ts, src/, !*.test.ts)"
+          value={includeGlob}
+          onChange={(event) => setIncludeGlob(event.target.value)}
+        />
       </div>
 
       {error ? <p className="explorer-error">{error}</p> : null}

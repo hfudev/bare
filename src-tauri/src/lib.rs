@@ -365,11 +365,21 @@ async fn search_project_text(
     root_path: String,
     query: String,
     case_sensitive: Option<bool>,
+    use_regex: Option<bool>,
+    include_glob: Option<String>,
     max_results: Option<usize>,
 ) -> Result<workspace::SearchResponse, String> {
     let sensitive = case_sensitive.unwrap_or(false);
+    let regex_mode = use_regex.unwrap_or(false);
     spawn_worker("workspace", move || {
-        workspace::search_project_text(&root_path, &query, sensitive, max_results)
+        workspace::search_project_text(
+            &root_path,
+            &query,
+            sensitive,
+            regex_mode,
+            include_glob.as_deref(),
+            max_results,
+        )
     })
     .await
 }

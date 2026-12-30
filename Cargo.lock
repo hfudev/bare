@@ -163,6 +163,7 @@ dependencies = [
  "bare-protocol",
  "ignore",
  "interprocess",
+ "regex",
  "serde",
  "serde_json",
  "tauri",

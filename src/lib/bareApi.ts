@@ -255,12 +255,16 @@ export function searchProjectText(
   rootPath: string,
   query: string,
   caseSensitive = false,
+  useRegex = false,
+  includeGlob?: string,
   maxResults?: number,
 ): Promise<SearchResponse> {
   return invoke<SearchResponse>("search_project_text", {
     rootPath,
     query,
     caseSensitive,
+    useRegex,
+    includeGlob: includeGlob?.trim() ? includeGlob.trim() : null,
     maxResults: maxResults ?? null,
   });
 }
