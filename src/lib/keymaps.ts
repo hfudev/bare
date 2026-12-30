@@ -1,6 +1,10 @@
 export const COMMAND_EVENT = "bare:command";
 
-export type PaneCommand = "select-all" | "focus-terminal";
+export type PaneCommand =
+  | "select-all"
+  | "focus-terminal"
+  | "focus-editor"
+  | "new-terminal";
 
 export type AppAction =
   | "settings"
@@ -10,6 +14,10 @@ export type AppAction =
   | "close-tab"
   | "select-all"
   | "search-project"
+  | "toggle-terminal"
+  | "new-terminal"
+  | "prev-project"
+  | "next-project"
   | { type: "select-project"; index: number }
   | { type: "select-terminal"; index: number };
 
@@ -37,19 +45,32 @@ export const APP_SHORTCUTS: readonly ShortcutBinding[] = [
   { key: "p", action: "quick-open" },
   { key: "s", action: "save" },
   { key: "w", action: "close-tab" },
+  { key: "t", action: "new-terminal" },
+  { key: "arrowup", action: "prev-project" },
+  { key: "arrowdown", action: "next-project" },
   { key: "f", shift: true, action: "search-project" },
 ];
 
 const DIGIT_CODE_RE = /^Digit([1-9])$/;
 
 /**
- * Matches a global `Mod` shortcut (`Cmd` on macOS, `Ctrl` elsewhere) against `APP_SHORTCUTS`
- * and `Mod+[Shift+]1..9` project/terminal switching.
+ * Matches a global `Mod` shortcut (`Cmd` on macOS, `Ctrl` elsewhere) against `APP_SHORTCUTS`,
+ * cross-platform `Ctrl+Shift+~` terminal toggling, and `Mod+[Shift+]1..9` project/terminal switching.
  */
 export function matchAppShortcut(
   event: ShortcutKeyEvent,
   isMac: boolean,
 ): AppAction | null {
+  if (
+    event.ctrlKey &&
+    event.shiftKey &&
+    !event.metaKey &&
+    !event.altKey &&
+    (event.code === "Backquote" || event.key === "~" || event.key === "`")
+  ) {
+    return "toggle-terminal";
+  }
+
   const modHeld = isMac ? event.metaKey : event.ctrlKey;
   const otherModHeld = isMac ? event.ctrlKey : event.metaKey;
   if (!modHeld || otherModHeld || event.altKey) {
@@ -92,9 +113,11 @@ export function dispatchFocusedCommand(command: PaneCommand): boolean {
 }
 
 /**
- * Broadcasts a terminal focus command on `window`.
+ * Broadcasts a focus command on `window`.
  */
-export function dispatchGlobalCommand(command: "focus-terminal"): void {
+export function dispatchGlobalCommand(
+  command: "focus-terminal" | "focus-editor",
+): void {
   window.dispatchEvent(
     new CustomEvent<PaneCommand>(COMMAND_EVENT, { detail: command }),
   );

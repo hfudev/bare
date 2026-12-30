@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  type CSSProperties,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 
 import type { JumpTarget } from "./components/CodeMirrorEditor";
 import { EditorPanel, type EditorTab } from "./components/EditorPanel";
@@ -67,6 +75,59 @@ const EMPTY_EDITOR_STATE: ProjectEditorState = {
   activePath: null,
 };
 
+const LAYOUT_STORAGE_KEY = "bare.layout.v1";
+const DEFAULT_SIDEBAR_WIDTH = 264;
+const MIN_SIDEBAR_WIDTH = 160;
+const MAX_SIDEBAR_WIDTH = 600;
+const MIN_MAIN_WIDTH = 280;
+const DEFAULT_TERMINAL_HEIGHT = 260;
+const MIN_TERMINAL_HEIGHT = 110;
+const MIN_EDITOR_HEIGHT = 120;
+const KEYBOARD_RESIZE_STEP = 16;
+
+interface LayoutState {
+  sidebarWidth: number;
+  terminalHeight: number;
+  terminalOpen: boolean;
+}
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, value));
+}
+
+function loadLayoutState(): LayoutState {
+  const defaults: LayoutState = {
+    sidebarWidth: DEFAULT_SIDEBAR_WIDTH,
+    terminalHeight: DEFAULT_TERMINAL_HEIGHT,
+    terminalOpen: true,
+  };
+  try {
+    const raw = window.localStorage.getItem(LAYOUT_STORAGE_KEY);
+    if (!raw) {
+      return defaults;
+    }
+    const parsed = JSON.parse(raw) as Partial<LayoutState>;
+    return {
+      sidebarWidth:
+        typeof parsed.sidebarWidth === "number" &&
+        Number.isFinite(parsed.sidebarWidth)
+          ? clamp(parsed.sidebarWidth, MIN_SIDEBAR_WIDTH, MAX_SIDEBAR_WIDTH)
+          : defaults.sidebarWidth,
+      terminalHeight:
+        typeof parsed.terminalHeight === "number" &&
+        Number.isFinite(parsed.terminalHeight)
+          ? Math.max(MIN_TERMINAL_HEIGHT, parsed.terminalHeight)
+          : defaults.terminalHeight,
+      terminalOpen:
+        typeof parsed.terminalOpen === "boolean"
+          ? parsed.terminalOpen
+          : defaults.terminalOpen,
+    };
+  } catch {
+    return defaults;
+  }
+}
+
 function useTauriSubscription<T>(
   subscribe: (handler: (payload: T) => void) => Promise<() => void>,
   onPayload: (payload: T) => void,
@@ -129,6 +190,15 @@ export function App() {
   const [searchFocusSeq, setSearchFocusSeq] = useState(0);
   const [quickOpenOpen, setQuickOpenOpen] = useState(false);
   const [pluginsOpen, setPluginsOpen] = useState(false);
+  const [initialLayout] = useState<LayoutState>(loadLayoutState);
+  const [sidebarWidth, setSidebarWidth] = useState(initialLayout.sidebarWidth);
+  const [terminalHeight, setTerminalHeight] = useState(
+    initialLayout.terminalHeight,
+  );
+  const [terminalOpen, setTerminalOpen] = useState(initialLayout.terminalOpen);
+  const [draggingAxis, setDraggingAxis] = useState<
+    "sidebar" | "terminal" | null
+  >(null);
   const [editorByProject, setEditorByProject] = useState<
     Record<string, ProjectEditorState>
   >({});
@@ -156,6 +226,16 @@ export function App() {
   projectsRef.current = projects;
   const terminalsRef = useRef(terminals);
   terminalsRef.current = terminals;
+  const terminalOpenRef = useRef(terminalOpen);
+  terminalOpenRef.current = terminalOpen;
+  const workspaceRef = useRef<HTMLDivElement>(null);
+  const mainColumnRef = useRef<HTMLDivElement>(null);
+  const dragRef = useRef<{
+    axis: "sidebar" | "terminal";
+    pointerId: number;
+    startPos: number;
+    startSize: number;
+  } | null>(null);
   const savingPathsRef = useRef<Set<string>>(new Set());
   const lspChangeTimersRef = useRef<Map<string, number>>(new Map());
   const noticeTimerRef = useRef<number | null>(null);
@@ -186,7 +266,156 @@ export function App() {
         window.clearTimeout(id);
       }
       timers.clear();
+      document.body.classList.remove("is-resizing-col", "is-resizing-row");
     };
+  }, []);
+
+  useEffect(() => {
+    try {
+      const payload: LayoutState = {
+        sidebarWidth,
+        terminalHeight,
+        terminalOpen,
+      };
+      window.localStorage.setItem(LAYOUT_STORAGE_KEY, JSON.stringify(payload));
+    } catch {
+      // Ignore storage quota/availability errors.
+    }
+  }, [sidebarWidth, terminalHeight, terminalOpen]);
+
+  const endResizeDrag = useCallback(() => {
+    dragRef.current = null;
+    setDraggingAxis(null);
+    document.body.classList.remove("is-resizing-col", "is-resizing-row");
+  }, []);
+
+  const clampSidebarWidth = useCallback((width: number) => {
+    const workspaceWidth = workspaceRef.current?.getBoundingClientRect().width;
+    const maxWidth = workspaceWidth
+      ? Math.max(
+          MIN_SIDEBAR_WIDTH,
+          Math.min(MAX_SIDEBAR_WIDTH, workspaceWidth - MIN_MAIN_WIDTH),
+        )
+      : MAX_SIDEBAR_WIDTH;
+    return Math.round(clamp(width, MIN_SIDEBAR_WIDTH, maxWidth));
+  }, []);
+
+  const clampTerminalHeight = useCallback((height: number) => {
+    const mainHeight = mainColumnRef.current?.getBoundingClientRect().height;
+    const maxHeight = mainHeight
+      ? Math.max(MIN_TERMINAL_HEIGHT, mainHeight - MIN_EDITOR_HEIGHT)
+      : height;
+    return Math.round(clamp(height, MIN_TERMINAL_HEIGHT, maxHeight));
+  }, []);
+
+  const handleSidebarResizeStart = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>) => {
+      if (event.button !== 0) {
+        return;
+      }
+      event.preventDefault();
+      const renderedWidth =
+        workspaceRef.current?.firstElementChild?.getBoundingClientRect().width ??
+        sidebarWidth;
+      dragRef.current = {
+        axis: "sidebar",
+        pointerId: event.pointerId,
+        startPos: event.clientX,
+        startSize: renderedWidth,
+      };
+      setDraggingAxis("sidebar");
+      document.body.classList.add("is-resizing-col");
+      event.currentTarget.setPointerCapture(event.pointerId);
+    },
+    [sidebarWidth],
+  );
+
+  const handleSidebarResizeMove = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>) => {
+      const drag = dragRef.current;
+      if (!drag || drag.axis !== "sidebar" || drag.pointerId !== event.pointerId) {
+        return;
+      }
+      setSidebarWidth(
+        clampSidebarWidth(drag.startSize + (event.clientX - drag.startPos)),
+      );
+    },
+    [clampSidebarWidth],
+  );
+
+  const handleTerminalResizeStart = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>) => {
+      if (event.button !== 0) {
+        return;
+      }
+      event.preventDefault();
+      const renderedHeight =
+        mainColumnRef.current?.lastElementChild?.getBoundingClientRect().height ??
+        terminalHeight;
+      dragRef.current = {
+        axis: "terminal",
+        pointerId: event.pointerId,
+        startPos: event.clientY,
+        startSize: renderedHeight,
+      };
+      setDraggingAxis("terminal");
+      document.body.classList.add("is-resizing-row");
+      event.currentTarget.setPointerCapture(event.pointerId);
+    },
+    [terminalHeight],
+  );
+
+  const handleTerminalResizeMove = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>) => {
+      const drag = dragRef.current;
+      if (!drag || drag.axis !== "terminal" || drag.pointerId !== event.pointerId) {
+        return;
+      }
+      setTerminalHeight(
+        clampTerminalHeight(drag.startSize - (event.clientY - drag.startPos)),
+      );
+    },
+    [clampTerminalHeight],
+  );
+
+  const handleSidebarResizeKeyDown = useCallback(
+    (event: ReactKeyboardEvent<HTMLDivElement>) => {
+      if (event.key === "ArrowLeft") {
+        event.preventDefault();
+        setSidebarWidth((prev) => clampSidebarWidth(prev - KEYBOARD_RESIZE_STEP));
+      } else if (event.key === "ArrowRight") {
+        event.preventDefault();
+        setSidebarWidth((prev) => clampSidebarWidth(prev + KEYBOARD_RESIZE_STEP));
+      }
+    },
+    [clampSidebarWidth],
+  );
+
+  const handleTerminalResizeKeyDown = useCallback(
+    (event: ReactKeyboardEvent<HTMLDivElement>) => {
+      if (event.key === "ArrowUp") {
+        event.preventDefault();
+        setTerminalHeight((prev) =>
+          clampTerminalHeight(prev + KEYBOARD_RESIZE_STEP),
+        );
+      } else if (event.key === "ArrowDown") {
+        event.preventDefault();
+        setTerminalHeight((prev) =>
+          clampTerminalHeight(prev - KEYBOARD_RESIZE_STEP),
+        );
+      }
+    },
+    [clampTerminalHeight],
+  );
+
+  const handleToggleTerminal = useCallback(() => {
+    setTerminalOpen((prev) => {
+      const next = !prev;
+      window.requestAnimationFrame(() => {
+        dispatchGlobalCommand(next ? "focus-terminal" : "focus-editor");
+      });
+      return next;
+    });
   }, []);
 
   const updateProjectEditor = useCallback(
@@ -796,19 +1025,21 @@ export function App() {
   );
 
   const handleCreateTerminal = useCallback(async () => {
-    if (!activeProjectId) {
+    const projectId = activeProjectIdRef.current;
+    if (!projectId) {
       return;
     }
     setError(null);
     try {
-      const created = await createTerminal(activeProjectId, 80, 24);
+      const created = await createTerminal(projectId, 80, 24);
       setTerminals((prev) => [...prev, created]);
-      await activateTerminal(activeProjectId, created.id, 0);
+      await activateTerminal(projectId, created.id, 0);
+      dispatchGlobalCommand("focus-terminal");
       await refreshProjects();
     } catch (err) {
       setError(errorMessage(err));
     }
-  }, [activeProjectId, activateTerminal, refreshProjects]);
+  }, [activateTerminal, refreshProjects]);
 
   const handleKillTerminal = useCallback(
     async (terminalId: string) => {
@@ -935,14 +1166,19 @@ export function App() {
       if (typeof action !== "string") {
         if (action.type === "select-project") {
           const target = projectsRef.current[action.index];
-          if (target) {
+          if (target && target.id !== activeProjectIdRef.current) {
             void handleSelectProject(target.id);
           }
         } else {
           const target = terminalsRef.current[action.index];
           if (target) {
+            if (!terminalOpenRef.current) {
+              setTerminalOpen(true);
+            }
             handleSelectTerminal(target.id);
-            dispatchGlobalCommand("focus-terminal");
+            window.requestAnimationFrame(() => {
+              dispatchGlobalCommand("focus-terminal");
+            });
           }
         }
         return;
@@ -993,6 +1229,30 @@ export function App() {
           setSidebarMode("search");
           setSearchFocusSeq((seq) => seq + 1);
           break;
+        case "toggle-terminal":
+          handleToggleTerminal();
+          break;
+        case "new-terminal":
+          dispatchFocusedCommand("new-terminal");
+          break;
+        case "prev-project":
+        case "next-project": {
+          const list = projectsRef.current;
+          if (list.length <= 1) {
+            return;
+          }
+          const currentIdx = list.findIndex(
+            (item) => item.id === activeProjectIdRef.current,
+          );
+          const delta = action === "prev-project" ? -1 : 1;
+          const nextIdx =
+            currentIdx < 0 ? 0 : (currentIdx + delta + list.length) % list.length;
+          const target = list[nextIdx];
+          if (target) {
+            void handleSelectProject(target.id);
+          }
+          break;
+        }
       }
     },
     [
@@ -1003,6 +1263,7 @@ export function App() {
       handleSaveTab,
       handleSelectProject,
       handleSelectTerminal,
+      handleToggleTerminal,
     ],
   );
 
@@ -1036,6 +1297,13 @@ export function App() {
       if (!action) {
         return;
       }
+      if (action === "new-terminal") {
+        if (dispatchFocusedCommand("new-terminal")) {
+          event.preventDefault();
+          event.stopPropagation();
+        }
+        return;
+      }
       event.preventDefault();
       event.stopPropagation();
       runAppAction(action);
@@ -1062,7 +1330,11 @@ export function App() {
         </div>
       ) : null}
 
-      <div className="workspace-grid">
+      <div
+        ref={workspaceRef}
+        className="workspace-grid"
+        style={{ "--sidebar-width": `${sidebarWidth}px` } as CSSProperties}
+      >
         <ProjectSidebar
           projects={projects}
           activeProjectId={activeProjectId}
@@ -1089,7 +1361,33 @@ export function App() {
           }
         />
 
-        <div className="main-column">
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize sidebar"
+          aria-valuemin={MIN_SIDEBAR_WIDTH}
+          aria-valuemax={MAX_SIDEBAR_WIDTH}
+          aria-valuenow={sidebarWidth}
+          tabIndex={0}
+          className={
+            draggingAxis === "sidebar"
+              ? "split-handle split-handle--vertical split-handle--dragging"
+              : "split-handle split-handle--vertical"
+          }
+          onPointerDown={handleSidebarResizeStart}
+          onPointerMove={handleSidebarResizeMove}
+          onPointerUp={endResizeDrag}
+          onPointerCancel={endResizeDrag}
+          onLostPointerCapture={endResizeDrag}
+          onDoubleClick={() => setSidebarWidth(DEFAULT_SIDEBAR_WIDTH)}
+          onKeyDown={handleSidebarResizeKeyDown}
+        />
+
+        <div
+          ref={mainColumnRef}
+          className="main-column"
+          style={{ "--terminal-height": `${terminalHeight}px` } as CSSProperties}
+        >
           <EditorPanel
             projectName={activeProject?.name ?? null}
             projectRoot={activeProject?.root_path ?? null}
@@ -1101,6 +1399,8 @@ export function App() {
             callHierarchy={callHierarchy}
             jumpTarget={jumpTarget}
             notice={editorNotice}
+            terminalOpen={terminalOpen}
+            onToggleTerminal={handleToggleTerminal}
             onSelectTab={handleSelectTab}
             onCloseTab={handleCloseTab}
             onChangeContent={handleChangeTabContent}
@@ -1112,20 +1412,45 @@ export function App() {
             onCloseCallHierarchy={() => setCallHierarchy(null)}
           />
 
-          <TerminalPanel
-            projectName={activeProject?.name ?? null}
-            terminals={terminals}
-            activeTerminalId={activeTerminalId}
-            snapshot={snapshot}
-            scrollOffset={scrollOffset}
-            onSelectTerminal={handleSelectTerminal}
-            onCreateTerminal={() => void handleCreateTerminal()}
-            onKillTerminal={(id) => void handleKillTerminal(id)}
-            onClearTerminal={handleClearTerminal}
-            onInput={handleTerminalInput}
-            onResize={handleTerminalResize}
-            onScrollChange={handleScrollChange}
-          />
+          {terminalOpen ? (
+            <>
+              <div
+                role="separator"
+                aria-orientation="horizontal"
+                aria-label="Resize terminal panel"
+                aria-valuemin={MIN_TERMINAL_HEIGHT}
+                aria-valuenow={terminalHeight}
+                tabIndex={0}
+                className={
+                  draggingAxis === "terminal"
+                    ? "split-handle split-handle--horizontal split-handle--dragging"
+                    : "split-handle split-handle--horizontal"
+                }
+                onPointerDown={handleTerminalResizeStart}
+                onPointerMove={handleTerminalResizeMove}
+                onPointerUp={endResizeDrag}
+                onPointerCancel={endResizeDrag}
+                onLostPointerCapture={endResizeDrag}
+                onDoubleClick={() => setTerminalHeight(DEFAULT_TERMINAL_HEIGHT)}
+                onKeyDown={handleTerminalResizeKeyDown}
+              />
+
+              <TerminalPanel
+                projectName={activeProject?.name ?? null}
+                terminals={terminals}
+                activeTerminalId={activeTerminalId}
+                snapshot={snapshot}
+                scrollOffset={scrollOffset}
+                onSelectTerminal={handleSelectTerminal}
+                onCreateTerminal={() => void handleCreateTerminal()}
+                onKillTerminal={(id) => void handleKillTerminal(id)}
+                onClearTerminal={handleClearTerminal}
+                onInput={handleTerminalInput}
+                onResize={handleTerminalResize}
+                onScrollChange={handleScrollChange}
+              />
+            </>
+          ) : null}
         </div>
       </div>
 

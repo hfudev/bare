@@ -31,6 +31,8 @@ interface EditorPanelProps {
   callHierarchy: LspCallHierarchy | null;
   jumpTarget: JumpTarget | null;
   notice: string | null;
+  terminalOpen: boolean;
+  onToggleTerminal: () => void;
   onSelectTab: (path: string) => void;
   onCloseTab: (path: string) => void;
   onChangeContent: (path: string, nextContent: string) => void;
@@ -65,6 +67,8 @@ export function EditorPanel({
   callHierarchy,
   jumpTarget,
   notice,
+  terminalOpen,
+  onToggleTerminal,
   onSelectTab,
   onCloseTab,
   onChangeContent,
@@ -187,6 +191,21 @@ export function EditorPanel({
           ) : null}
           <button
             type="button"
+            className={
+              terminalOpen ? "mini-button mini-button--accent" : "mini-button"
+            }
+            aria-pressed={terminalOpen}
+            onClick={onToggleTerminal}
+            title={
+              isMacPlatform()
+                ? "Toggle terminal (⌃⇧~)"
+                : "Toggle terminal (Ctrl+Shift+~)"
+            }
+          >
+            Terminal
+          </button>
+          <button
+            type="button"
             className="mini-button"
             onClick={onOpenPlugins}
             title="Install, download, or reload declarative plugins"
@@ -228,8 +247,12 @@ export function EditorPanel({
                 <code>{modSymbol},</code> Settings
               </li>
               <li>
-                <code>{modSymbol}1..9</code> Switch project ·{" "}
-                <code>{modSymbol}Shift+1..9</code> Switch terminal
+                <code>{modSymbol}1..9</code> / <code>{modSymbol}↑↓</code> Switch
+                project · <code>{modSymbol}Shift+1..9</code> Switch terminal
+              </li>
+              <li>
+                <code>Ctrl+Shift+~</code> Toggle terminal ·{" "}
+                <code>{modSymbol}T</code> New terminal (when focused)
               </li>
               <li>
                 <code>{modSymbol}F</code> / <code>{modSymbol}Alt+F</code> Find &amp;

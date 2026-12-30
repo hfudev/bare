@@ -1,10 +1,16 @@
+import { useEffect, useRef } from "react";
+
 import {
   basename,
   isMacPlatform,
   type TerminalInfo,
   type TerminalSnapshot,
 } from "../lib/bareApi";
-import { dispatchGlobalCommand } from "../lib/keymaps";
+import {
+  COMMAND_EVENT,
+  dispatchGlobalCommand,
+  type PaneCommand,
+} from "../lib/keymaps";
 import { TerminalView } from "./TerminalView";
 
 interface TerminalPanelProps {
@@ -36,6 +42,35 @@ export function TerminalPanel({
   onResize,
   onScrollChange,
 }: TerminalPanelProps) {
+  const panelRef = useRef<HTMLElement>(null);
+  const onCreateTerminalRef = useRef(onCreateTerminal);
+  onCreateTerminalRef.current = onCreateTerminal;
+  const hasProjectRef = useRef(Boolean(projectName));
+  hasProjectRef.current = Boolean(projectName);
+
+  useEffect(() => {
+    const panel = panelRef.current;
+    if (!panel) {
+      return;
+    }
+
+    const onLocalCommand = (event: Event) => {
+      const command = (event as CustomEvent<PaneCommand>).detail;
+      if (command === "new-terminal") {
+        event.preventDefault();
+        if (hasProjectRef.current) {
+          onCreateTerminalRef.current();
+          dispatchGlobalCommand("focus-terminal");
+        }
+      }
+    };
+
+    panel.addEventListener(COMMAND_EVENT, onLocalCommand);
+    return () => {
+      panel.removeEventListener(COMMAND_EVENT, onLocalCommand);
+    };
+  }, []);
+
   const activeMeta = terminals.find((t) => t.id === activeTerminalId) ?? null;
   const alive = snapshot?.alive ?? activeMeta?.alive ?? false;
   const exitCode = snapshot?.exit_code ?? activeMeta?.exit_code ?? null;
@@ -43,7 +78,7 @@ export function TerminalPanel({
   const modSymbol = isMacPlatform() ? "⌘" : "Ctrl+";
 
   return (
-    <section className="terminal-pane" aria-label="Terminal">
+    <section ref={panelRef} className="terminal-pane" tabIndex={-1} aria-label="Terminal">
       <div className="terminal-tabbar">
         <div className="terminal-tabs" role="tablist" aria-label="Terminals">
           {terminals.map((term, index) => {
@@ -107,7 +142,7 @@ export function TerminalPanel({
               dispatchGlobalCommand("focus-terminal");
             }}
             disabled={!projectName}
-            title="New terminal"
+            title={`New terminal (${modSymbol}T)`}
           >
             + New
           </button>

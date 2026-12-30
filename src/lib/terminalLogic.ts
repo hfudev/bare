@@ -72,8 +72,6 @@ const MAC_CMD_SCROLL: Readonly<Record<string, ScrollDirection>> = {
   End: "bottom",
   PageUp: "page-up",
   PageDown: "page-down",
-  ArrowUp: "line-up",
-  ArrowDown: "line-down",
 };
 
 const SHIFT_SCROLL: Readonly<Record<string, ScrollDirection>> = {

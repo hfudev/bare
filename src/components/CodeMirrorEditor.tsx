@@ -714,7 +714,7 @@ export function CodeMirrorEditor({
     });
   }, [filePath, language]);
 
-  // Handle declarative `select-all` command when the editor owns focus.
+  // Handle declarative `select-all` and `focus-editor` commands.
   useEffect(() => {
     const host = hostRef.current;
     if (!host) {
@@ -729,9 +729,18 @@ export function CodeMirrorEditor({
       }
     };
 
+    const onWindowCommand = (event: Event) => {
+      const command = (event as CustomEvent<PaneCommand>).detail;
+      if (command === "focus-editor") {
+        viewRef.current?.focus();
+      }
+    };
+
     host.addEventListener(COMMAND_EVENT, onLocalCommand);
+    window.addEventListener(COMMAND_EVENT, onWindowCommand);
     return () => {
       host.removeEventListener(COMMAND_EVENT, onLocalCommand);
+      window.removeEventListener(COMMAND_EVENT, onWindowCommand);
     };
   }, []);
 
