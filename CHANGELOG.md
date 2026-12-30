@@ -1,3 +1,14 @@
+## v0.4.0 (2026-12-30)
+
+### Feat
+
+- **sidebar,git**: add non-blocking Git worktree discovery, hierarchical Git worktree menu, and cached fast file-tree jump
+- **ux**: polish theme sync, focus restoration, exited terminal UX, and tab/navigation ergonomics
+
+### Refactor
+
+- **core**: simplify daemon, plugin, LSP, terminal controller, and React shell, and remove dead code, redundant tests, and doc drift
+
 ## v0.3.0 (2026-12-30)
 
 ### Feat
