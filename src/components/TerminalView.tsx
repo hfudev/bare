@@ -36,6 +36,7 @@ interface TerminalViewProps {
   snapshot: TerminalSnapshot | null;
   scrollOffset: number;
   fontSize?: number;
+  themeAppearance?: string | null;
   disabled?: boolean;
   onInput: (data: string) => void;
   onResize: (cols: number, rows: number) => void;
@@ -63,8 +64,8 @@ interface Palette {
 }
 
 const DARK_PALETTE: Palette = {
-  bg: "#161619",
-  fg: "#e8e8ec",
+  bg: "var(--term-bg)",
+  fg: "var(--term-fg)",
   ansi: [
     "#1d1f21",
     "#f07178",
@@ -86,8 +87,8 @@ const DARK_PALETTE: Palette = {
 };
 
 const LIGHT_PALETTE: Palette = {
-  bg: "#fbfbfc",
-  fg: "#1d1d22",
+  bg: "var(--term-bg)",
+  fg: "var(--term-fg)",
   ansi: [
     "#18181b",
     "#b91c1c",
@@ -335,6 +336,7 @@ export function TerminalView({
   snapshot,
   scrollOffset,
   fontSize = DEFAULT_FONT_SIZE,
+  themeAppearance = null,
   disabled = false,
   onInput,
   onResize,
@@ -357,10 +359,13 @@ export function TerminalView({
     cellWidth: 7.8,
     cellHeight: Math.ceil(fontSize * LINE_HEIGHT_RATIO),
   }));
-  const isDark = useDarkScheme();
+  const systemDark = useDarkScheme();
+  const effectiveDark = themeAppearance
+    ? themeAppearance === "dark"
+    : systemDark;
 
   const isMac = isMacPlatform();
-  const palette = isDark ? DARK_PALETTE : LIGHT_PALETTE;
+  const palette = effectiveDark ? DARK_PALETTE : LIGHT_PALETTE;
   const activeSnapshot =
     snapshot && terminalId && snapshot.terminal_id === terminalId
       ? snapshot
@@ -511,7 +516,7 @@ export function TerminalView({
 
   const sendAndSnapToBottom = useCallback(
     (data: string) => {
-      if (disabled || !data) {
+      if (disabled || !data || (activeSnapshot && !activeSnapshot.alive)) {
         return;
       }
       if (scrollOffset > 0) {
@@ -519,7 +524,7 @@ export function TerminalView({
       }
       onInput(data);
     },
-    [disabled, onInput, onScrollChange, scrollOffset],
+    [activeSnapshot, disabled, onInput, onScrollChange, scrollOffset],
   );
 
   const scrollBy = useCallback(
@@ -705,7 +710,7 @@ export function TerminalView({
     }
   };
 
-  const handlePaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
+  const handlePaste = (event: ClipboardEvent<HTMLDivElement>) => {
     if (disabled) {
       return;
     }
@@ -784,6 +789,7 @@ export function TerminalView({
       onBlur={handleBlur}
       onMouseUp={handleMouseUp}
       onCopy={handleCopy}
+      onPaste={handlePaste}
       onKeyDown={handleKeyDown}
       onWheel={handleWheel}
     >
@@ -827,7 +833,6 @@ export function TerminalView({
         autoCorrect="off"
         spellCheck={false}
         onInput={handleInput}
-        onPaste={handlePaste}
         onCompositionStart={() => {
           composingRef.current = true;
           clearSelectionWithin(screenRef.current);

@@ -21,9 +21,11 @@ interface TerminalPanelProps {
   scrollOffset: number;
   loading?: boolean;
   fontSize?: number;
+  themeAppearance?: string | null;
   onSelectTerminal: (terminalId: string) => void;
   onCreateTerminal: () => void;
   onKillTerminal: (terminalId: string) => void;
+  onRestartTerminal?: (terminalId: string, cwd: string) => void;
   onClearTerminal?: () => void;
   onOpenFileLink?: (
     rawPath: string,
@@ -44,9 +46,11 @@ export function TerminalPanel({
   scrollOffset,
   loading = false,
   fontSize,
+  themeAppearance = null,
   onSelectTerminal,
   onCreateTerminal,
   onKillTerminal,
+  onRestartTerminal,
   onClearTerminal,
   onOpenFileLink,
   onInput,
@@ -54,6 +58,7 @@ export function TerminalPanel({
   onScrollChange,
 }: TerminalPanelProps) {
   const panelRef = useRef<HTMLElement>(null);
+  const tabsRef = useRef<HTMLDivElement>(null);
   const onCreateTerminalRef = useRef(onCreateTerminal);
   onCreateTerminalRef.current = onCreateTerminal;
   const onSelectTerminalRef = useRef(onSelectTerminal);
@@ -79,7 +84,6 @@ export function TerminalPanel({
         event.preventDefault();
         if (hasProjectRef.current) {
           onCreateTerminalRef.current();
-          dispatchGlobalCommand("focus-terminal");
         }
         return;
       }
@@ -114,6 +118,12 @@ export function TerminalPanel({
     };
   }, []);
 
+  useEffect(() => {
+    tabsRef.current
+      ?.querySelector<HTMLElement>(".terminal-tab--active")
+      ?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [activeTerminalId]);
+
   const activeMeta = terminals.find((t) => t.id === activeTerminalId) ?? null;
   const activeSnapshot =
     snapshot && activeTerminalId && snapshot.terminal_id === activeTerminalId
@@ -127,7 +137,7 @@ export function TerminalPanel({
   return (
     <section ref={panelRef} className="terminal-pane" tabIndex={-1} aria-label="Terminal">
       <div className="terminal-tabbar">
-        <div className="terminal-tabs" role="tablist" aria-label="Terminals">
+        <div ref={tabsRef} className="terminal-tabs" role="tablist" aria-label="Terminals">
           {terminals.map((term, index) => {
             const isActive = term.id === activeTerminalId;
             const label =
@@ -143,6 +153,17 @@ export function TerminalPanel({
                     ? "terminal-tab terminal-tab--active"
                     : "terminal-tab"
                 }
+                onMouseDown={(event) => {
+                  if (event.button === 1) {
+                    event.preventDefault();
+                  }
+                }}
+                onAuxClick={(event) => {
+                  if (event.button === 1) {
+                    event.preventDefault();
+                    onKillTerminal(term.id);
+                  }
+                }}
               >
                 <button
                   type="button"
@@ -184,10 +205,7 @@ export function TerminalPanel({
           <button
             type="button"
             className="mini-button"
-            onClick={() => {
-              onCreateTerminal();
-              dispatchGlobalCommand("focus-terminal");
-            }}
+            onClick={() => onCreateTerminal()}
             disabled={!projectName}
             title={`New terminal (${modSymbol}T)`}
           >
@@ -212,19 +230,31 @@ export function TerminalPanel({
             </span>
           ) : null}
           {activeMeta ? (
-            <span
-              className={
-                alive
-                  ? "pane-badge terminal-state--alive"
-                  : "pane-badge terminal-state--exited"
-              }
-            >
-              {alive
-                ? "Running"
-                : exitCode !== null
-                  ? `Exited (${exitCode})`
-                  : "Exited"}
-            </span>
+            <>
+              {!alive && onRestartTerminal ? (
+                <button
+                  type="button"
+                  className="mini-button mini-button--accent"
+                  onClick={() => onRestartTerminal(activeMeta.id, cwd)}
+                  title="Start a new shell in this directory and close the exited tab"
+                >
+                  Restart
+                </button>
+              ) : null}
+              <span
+                className={
+                  alive
+                    ? "pane-badge terminal-state--alive"
+                    : "pane-badge terminal-state--exited"
+                }
+              >
+                {alive
+                  ? "Running"
+                  : exitCode !== null
+                    ? `Exited (${exitCode})`
+                    : "Exited"}
+              </span>
+            </>
           ) : null}
         </div>
       </div>
@@ -249,6 +279,7 @@ export function TerminalPanel({
           snapshot={activeSnapshot}
           scrollOffset={scrollOffset}
           fontSize={fontSize}
+          themeAppearance={themeAppearance}
           disabled={!activeTerminalId}
           onInput={onInput}
           onResize={onResize}

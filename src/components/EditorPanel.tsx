@@ -10,6 +10,7 @@ import {
   type ThemePlugin,
 } from "../lib/bareApi";
 import { copyToClipboard, useDismissMenu } from "../lib/hooks";
+import { dispatchGlobalCommand } from "../lib/keymaps";
 import { CodeMirrorEditor, type JumpTarget } from "./CodeMirrorEditor";
 
 export interface EditorTab {
@@ -116,10 +117,17 @@ export function EditorPanel({
     tab: EditorTab;
   } | null>(null);
   const tabMenuRef = useRef<HTMLDivElement>(null);
+  const tabsRef = useRef<HTMLDivElement>(null);
   const callHierarchy =
     lspPanel?.kind === "call-hierarchy" ? lspPanel.data : null;
 
   useDismissMenu(Boolean(tabMenu), tabMenuRef, () => setTabMenu(null));
+
+  useEffect(() => {
+    tabsRef.current
+      ?.querySelector<HTMLElement>(".editor-tab--active")
+      ?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [activePath]);
 
   // Default to whichever side has entries when a new call hierarchy opens.
   useEffect(() => {
@@ -142,8 +150,15 @@ export function EditorPanel({
       return;
     }
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
+      if (
+        event.key === "Escape" &&
+        !event.defaultPrevented &&
+        !document.querySelector("dialog[open]")
+      ) {
         onCloseLspPanel();
+        window.requestAnimationFrame(() =>
+          dispatchGlobalCommand("focus-editor"),
+        );
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -159,7 +174,7 @@ export function EditorPanel({
   return (
     <main className="editor-pane" aria-label="Editor">
       <div className="editor-tabbar">
-        <div className="editor-tabs" role="tablist" aria-label="Open files">
+        <div ref={tabsRef} className="editor-tabs" role="tablist" aria-label="Open files">
           <button
             type="button"
             className={
@@ -179,6 +194,17 @@ export function EditorPanel({
                 className={
                   isActive ? "editor-tab editor-tab--active" : "editor-tab"
                 }
+                onMouseDown={(event) => {
+                  if (event.button === 1) {
+                    event.preventDefault();
+                  }
+                }}
+                onAuxClick={(event) => {
+                  if (event.button === 1) {
+                    event.preventDefault();
+                    onCloseTab(tab.path);
+                  }
+                }}
                 onContextMenu={(event) => {
                   event.preventDefault();
                   const x = Math.max(
@@ -197,7 +223,12 @@ export function EditorPanel({
                   role="tab"
                   aria-selected={isActive}
                   className="editor-tab-select"
-                  onClick={() => onSelectTab(tab.path)}
+                  onClick={() => {
+                    onSelectTab(tab.path);
+                    window.requestAnimationFrame(() =>
+                      dispatchGlobalCommand("focus-editor"),
+                    );
+                  }}
                   title={tab.path}
                 >
                   {tab.dirty ? (

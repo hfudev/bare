@@ -28,7 +28,7 @@
 | Feature | Shortcut / Entry |
 | --- | --- |
 | Format & save | `Mod+S` |
-| Close active tab (prompts if unsaved) | `Mod+W` |
+| Close active tab (prompts if unsaved; middle-click tab to close) | `Mod+W` |
 | Reopen last closed tab | `Mod+Shift+T` |
 | Switch to previous / next tab (contextual) | `Mod+Alt+←` / `Mod+Alt+→` |
 | Find / replace in file | `Mod+F` / `Mod+Alt+F` |
@@ -58,7 +58,7 @@
 | Feature | Shortcut / Entry |
 | --- | --- |
 | New terminal tab | `Mod+T` |
-| Close active terminal tab | `Mod+W` |
+| Close active terminal tab (or middle-click tab) | `Mod+W` |
 | Switch to terminal 1–9 | `Mod+Shift+1..9` |
 | Switch to previous / next terminal tab | `Mod+Alt+←` / `Mod+Alt+→` |
 | Clear terminal | `Cmd+K` (macOS) |

@@ -294,6 +294,9 @@ export function FileTree({
         setExpanded((prev) => ({ ...prev, [created.rel_path]: true }));
         setFocusedPath(created.rel_path);
         await loadDir(projectRoot, created.rel_path);
+        window.requestAnimationFrame(() =>
+          treeRef.current?.focus({ preventScroll: true }),
+        );
       } else if (inlineAction.kind === "rename" && inlineAction.target) {
         const oldEntry = inlineAction.target;
         const renamed = await renamePath(projectRoot, oldEntry.rel_path, targetRel);
@@ -320,6 +323,9 @@ export function FileTree({
           renamed.abs_path,
           renamed.rel_path,
           oldEntry.is_dir,
+        );
+        window.requestAnimationFrame(() =>
+          treeRef.current?.focus({ preventScroll: true }),
         );
       }
       setInlineAction(null);
@@ -497,6 +503,9 @@ export function FileTree({
                   event.preventDefault();
                   event.stopPropagation();
                   setInlineAction(null);
+                  window.requestAnimationFrame(() =>
+                    treeRef.current?.focus({ preventScroll: true }),
+                  );
                   return;
                 }
                 if (

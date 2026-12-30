@@ -82,6 +82,18 @@
       --status-err: #f87171;
     }
   }
+
+  :root[data-theme-appearance="light"] {
+    --term-bg: #fbfbfc;
+    --term-fg: #1d1d22;
+    --term-cursor: #1d1d22;
+  }
+
+  :root[data-theme-appearance="dark"] {
+    --term-bg: #161619;
+    --term-fg: #e8e8ec;
+    --term-cursor: #e8e8ec;
+  }
 }
 
 @layer layout {

@@ -19,7 +19,7 @@ interface ProjectSidebarProps {
   onSelectProject: (projectId: string) => void;
   onOpenPicker: () => void;
   onTogglePathForm: (open: boolean) => void;
-  onOpenPath: (path: string) => Promise<void>;
+  onOpenPath: (path: string) => Promise<boolean>;
   onCloseProject: (projectId: string) => void;
   onSidebarModeChange: (mode: SidebarMode) => void;
   onOpenFile: (absPath: string, relPath: string) => void;
@@ -100,9 +100,11 @@ export function ProjectSidebar({
     if (!trimmed) {
       return;
     }
-    void onOpenPath(trimmed).then(() => {
-      setPathDraft("");
-      onTogglePathForm(false);
+    void onOpenPath(trimmed).then((ok) => {
+      if (ok) {
+        setPathDraft("");
+        onTogglePathForm(false);
+      }
     });
   };
 

@@ -72,7 +72,10 @@ export function PluginsDialog({
     void loadCatalog();
   });
 
-  const handleInstall = async (target: string, busyKey: string) => {
+  const handleInstall = async (
+    target: string,
+    busyKey: string,
+  ): Promise<boolean> => {
     setBusyId(busyKey);
     setError(null);
     setMessage(null);
@@ -84,8 +87,10 @@ export function PluginsDialog({
           : `Installed ${res.id}`;
       setMessage(summary);
       await Promise.all([loadCatalog(), onChanged()]);
+      return true;
     } catch (err) {
       setError(errorMessage(err));
+      return false;
     } finally {
       setBusyId(null);
     }
@@ -141,8 +146,10 @@ export function PluginsDialog({
     if (!url) {
       return;
     }
-    void handleInstall(url, "__url__").then(() => {
-      setUrlDraft("");
+    void handleInstall(url, "__url__").then((ok) => {
+      if (ok) {
+        setUrlDraft("");
+      }
     });
   };
 

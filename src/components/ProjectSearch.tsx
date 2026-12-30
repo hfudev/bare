@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
 
 import {
   errorMessage,
@@ -6,6 +6,7 @@ import {
   type SearchResponse,
   searchProjectText,
 } from "../lib/bareApi";
+import { dispatchGlobalCommand } from "../lib/keymaps";
 
 interface ProjectSearchProps {
   projectRoot: string | null;
@@ -103,6 +104,18 @@ export function ProjectSearch({
     return Array.from(map.entries());
   }, [response]);
 
+  const handleEscapeToEditor = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (
+      event.key === "Escape" &&
+      !event.nativeEvent.isComposing &&
+      event.keyCode !== 229
+    ) {
+      event.preventDefault();
+      event.stopPropagation();
+      dispatchGlobalCommand("focus-editor");
+    }
+  };
+
   if (!projectRoot) {
     return (
       <div className="explorer-empty">Open a project to search text.</div>
@@ -120,6 +133,7 @@ export function ProjectSearch({
           placeholder="Search files…"
           value={query}
           onChange={(event) => setQuery(event.target.value)}
+          onKeyDown={handleEscapeToEditor}
         />
         <button
           type="button"
@@ -154,6 +168,7 @@ export function ProjectSearch({
           placeholder="Files to include (e.g. *.ts, src/, !*.test.ts)"
           value={includeGlob}
           onChange={(event) => setIncludeGlob(event.target.value)}
+          onKeyDown={handleEscapeToEditor}
         />
       </div>
 

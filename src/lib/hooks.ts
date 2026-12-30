@@ -1,4 +1,4 @@
-import { type RefObject, useEffect, useState } from "react";
+import { type RefObject, useEffect, useRef, useState } from "react";
 
 /** Subscribes to the OS `(prefers-color-scheme: dark)` media query. */
 export function useDarkScheme(): boolean {
@@ -61,24 +61,48 @@ export function useDismissMenu(
   }, [closeOnScroll, menuRef, onClose, open]);
 }
 
-/** Syncs a native `<dialog>` modal with `open`, including a `closedby="any"` fallback for WebKit. */
+/** Syncs a native `<dialog>` modal with `open`, including WebKit light-dismiss and focus restore. */
 export function useDialogModal(
   dialogRef: RefObject<HTMLDialogElement | null>,
   open: boolean,
   onBeforeShow?: () => void,
 ): void {
+  const wasOpenRef = useRef(false);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+
   useEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog) {
       return;
     }
     if (open) {
+      previousFocusRef.current =
+        document.activeElement instanceof HTMLElement
+          ? document.activeElement
+          : null;
+      wasOpenRef.current = true;
       onBeforeShow?.();
       if (!dialog.open) {
         dialog.showModal();
       }
-    } else if (dialog.open) {
+      return;
+    }
+    if (dialog.open) {
       dialog.close();
+    }
+    if (wasOpenRef.current) {
+      wasOpenRef.current = false;
+      const target = previousFocusRef.current;
+      previousFocusRef.current = null;
+      window.requestAnimationFrame(() => {
+        const active = document.activeElement;
+        if (active?.closest?.(".cm-editor, .terminal-viewport")) {
+          return;
+        }
+        if (target?.isConnected) {
+          target.focus({ preventScroll: true });
+        }
+      });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [dialogRef, open]);

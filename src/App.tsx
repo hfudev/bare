@@ -601,6 +601,10 @@ export function App() {
         if (jump) {
           jumpNonceRef.current += 1;
           setJumpTarget({ ...jump, nonce: jumpNonceRef.current });
+        } else {
+          window.requestAnimationFrame(() =>
+            dispatchGlobalCommand("focus-editor"),
+          );
         }
         return;
       }
@@ -634,6 +638,10 @@ export function App() {
         if (jump) {
           jumpNonceRef.current += 1;
           setJumpTarget({ ...jump, nonce: jumpNonceRef.current });
+        } else {
+          window.requestAnimationFrame(() =>
+            dispatchGlobalCommand("focus-editor"),
+          );
         }
         void lspDidOpen(
           tab.path,
@@ -1264,7 +1272,7 @@ export function App() {
   }, [activeProjectId, showNotice, updateTab]);
 
   const handleOpenPath = useCallback(
-    async (rawPath: string) => {
+    async (rawPath: string): Promise<boolean> => {
       setBusy(true);
       setError(null);
       try {
@@ -1274,8 +1282,10 @@ export function App() {
         const target =
           nextProjects.find((item) => item.id === opened.id) ?? opened;
         await loadProject(target);
+        return true;
       } catch (err) {
         setError(errorMessage(err));
+        return false;
       } finally {
         setBusy(false);
       }
@@ -1390,6 +1400,33 @@ export function App() {
       setError(null);
       try {
         await getTerminalController().killTerminal(terminalId);
+      } catch (err) {
+        setError(errorMessage(err));
+      }
+    },
+    [getTerminalController],
+  );
+
+  const handleRestartTerminal = useCallback(
+    async (terminalId: string, cwd: string) => {
+      const projectId = activeProjectIdRef.current;
+      if (!projectId) {
+        return;
+      }
+      const project =
+        projectsRef.current.find((item) => item.id === projectId) ?? null;
+      const controller = getTerminalController();
+      setError(null);
+      try {
+        const created = await controller.createTerminalForActiveProject(
+          cwd || project?.root_path,
+        );
+        if (created) {
+          await controller.killTerminal(terminalId);
+          if (activeProjectIdRef.current === projectId) {
+            dispatchGlobalCommand("focus-terminal");
+          }
+        }
       } catch (err) {
         setError(errorMessage(err));
       }
@@ -1520,6 +1557,10 @@ export function App() {
 
       switch (action) {
         case "settings":
+          if (!activeProjectIdRef.current) {
+            showNotice("Open a project first");
+            break;
+          }
           void handleOpenSettings();
           break;
         case "open-folder":
@@ -1528,6 +1569,8 @@ export function App() {
         case "quick-open":
           if (activeProjectIdRef.current) {
             setQuickOpenOpen(true);
+          } else {
+            showNotice("Open a project first");
           }
           break;
         case "save": {
@@ -1590,6 +1633,7 @@ export function App() {
           break;
         }
         case "search-project":
+          setSidebarOpen(true);
           setSidebarMode("search");
           setSearchFocusSeq((seq) => seq + 1);
           break;
@@ -1646,6 +1690,8 @@ export function App() {
       handleSelectTab,
       handleSelectTerminal,
       handleToggleTerminal,
+      setSidebarOpen,
+      showNotice,
     ],
   );
 
@@ -1863,9 +1909,13 @@ export function App() {
                 scrollOffset={scrollOffset}
                 loading={terminalsLoading}
                 fontSize={fontSize}
+                themeAppearance={activeTheme?.appearance ?? null}
                 onSelectTerminal={handleSelectTerminal}
                 onCreateTerminal={() => void handleCreateTerminal()}
                 onKillTerminal={(id) => void handleKillTerminal(id)}
+                onRestartTerminal={(id, cwd) =>
+                  void handleRestartTerminal(id, cwd)
+                }
                 onClearTerminal={handleClearTerminal}
                 onOpenFileLink={handleOpenTerminalFileLink}
                 onInput={handleTerminalInput}
