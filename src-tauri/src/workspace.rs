@@ -400,6 +400,27 @@ pub fn write_file_text(path: &str, content: &str) -> Result<(), String> {
     fs::write(path, content.as_bytes()).map_err(|err| format!("failed to write {path}: {err}"))
 }
 
+/// Resolves a raw file path (supporting `~` and relative paths against `base_dir`) if it exists
+/// as a regular file on disk.
+pub fn resolve_existing_file(raw_path: &str, base_dir: Option<&str>) -> Option<String> {
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let expanded = bare_protocol::expand_tilde(trimmed);
+    let candidate = if expanded.is_absolute() {
+        expanded
+    } else {
+        let base = base_dir.filter(|s| !s.trim().is_empty())?;
+        Path::new(base).join(expanded)
+    };
+    if !candidate.is_file() {
+        return None;
+    }
+    let canon = fs::canonicalize(&candidate).unwrap_or(candidate);
+    Some(canon.display().to_string())
+}
+
 fn resolve_contained_rel_path(
     root_path: &str,
     rel_path: &str,
@@ -707,5 +728,27 @@ mod tests {
 
         delete_path(&root_str, "notes").expect("delete dir");
         assert!(!root.join("notes").exists());
+    }
+
+    #[test]
+    fn resolves_existing_file_relative_and_absolute() {
+        let dir = TempDir::new("resolve-file");
+        let root = dir.path();
+        fs::create_dir_all(root.join("src")).expect("create src");
+        let file = root.join("src/lib.rs");
+        fs::write(&file, "pub fn ok() {}\n").expect("write file");
+        let root_str = root.display().to_string();
+
+        let expected = fs::canonicalize(&file).expect("canonical").display().to_string();
+        assert_eq!(
+            resolve_existing_file("src/lib.rs", Some(&root_str)).as_deref(),
+            Some(expected.as_str())
+        );
+        assert_eq!(
+            resolve_existing_file(&file.display().to_string(), None).as_deref(),
+            Some(expected.as_str())
+        );
+        assert!(resolve_existing_file("src/missing.rs", Some(&root_str)).is_none());
+        assert!(resolve_existing_file("src", Some(&root_str)).is_none());
     }
 }

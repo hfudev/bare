@@ -52,6 +52,7 @@ import {
   readFileText,
   reloadPlugins,
   resizeTerminal,
+  resolveExistingFile,
   sendTerminalInput,
   setActiveTerminal,
   setEditorTheme,
@@ -1309,6 +1310,33 @@ export function App() {
     [getJumpHistory, handleOpenFile],
   );
 
+  const handleOpenTerminalFileLink = useCallback(
+    (
+      rawPath: string,
+      line: number | null,
+      col: number | null,
+      cwd: string,
+    ) => {
+      const projectId = activeProjectIdRef.current;
+      const project = projectId
+        ? projectsRef.current.find((item) => item.id === projectId)
+        : undefined;
+      const baseDir = cwd || project?.root_path || null;
+      void resolveExistingFile(rawPath, baseDir)
+        .then((resolved) => {
+          if (resolved) {
+            handleGotoLocation({
+              path: resolved,
+              line: line ?? 1,
+              col: col ?? 1,
+            });
+          }
+        })
+        .catch(() => {});
+    },
+    [handleGotoLocation],
+  );
+
   const handleCallHierarchy = useCallback(
     (result: LspCallHierarchy | null, notice?: string) => {
       if (result) {
@@ -1677,6 +1705,9 @@ export function App() {
           break;
         }
         case "close-tab": {
+          if (dispatchFocusedCommand("close-terminal")) {
+            break;
+          }
           const active = getActiveTabPath();
           if (active) {
             handleCloseTab(active);
@@ -1989,6 +2020,7 @@ export function App() {
                 onCreateTerminal={() => void handleCreateTerminal()}
                 onKillTerminal={(id) => void handleKillTerminal(id)}
                 onClearTerminal={handleClearTerminal}
+                onOpenFileLink={handleOpenTerminalFileLink}
                 onInput={handleTerminalInput}
                 onResize={handleTerminalResize}
                 onScrollChange={handleScrollChange}
@@ -2001,8 +2033,17 @@ export function App() {
       <QuickOpenDialog
         open={quickOpenOpen}
         projectRoot={activeProject?.root_path ?? null}
+        activeFilePath={activeEditorState.activePath}
         onClose={() => setQuickOpenOpen(false)}
-        onSelectFile={(absPath, relPath) => void handleOpenFile(absPath, relPath)}
+        onSelectFile={(absPath, relPath, jump) =>
+          void handleOpenFile(absPath, relPath, jump)
+        }
+        onJumpActiveLine={(line, col) => {
+          const activePath = activeEditorState.activePath;
+          if (activePath) {
+            handleGotoLocation({ path: activePath, line, col });
+          }
+        }}
       />
 
       <PluginsDialog

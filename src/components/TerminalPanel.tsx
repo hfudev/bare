@@ -24,6 +24,12 @@ interface TerminalPanelProps {
   onCreateTerminal: () => void;
   onKillTerminal: (terminalId: string) => void;
   onClearTerminal?: () => void;
+  onOpenFileLink?: (
+    rawPath: string,
+    line: number | null,
+    col: number | null,
+    cwd: string,
+  ) => void;
   onInput: (data: string) => void;
   onResize: (cols: number, rows: number) => void;
   onScrollChange: (offset: number) => void;
@@ -40,6 +46,7 @@ export function TerminalPanel({
   onCreateTerminal,
   onKillTerminal,
   onClearTerminal,
+  onOpenFileLink,
   onInput,
   onResize,
   onScrollChange,
@@ -49,6 +56,8 @@ export function TerminalPanel({
   onCreateTerminalRef.current = onCreateTerminal;
   const onSelectTerminalRef = useRef(onSelectTerminal);
   onSelectTerminalRef.current = onSelectTerminal;
+  const onKillTerminalRef = useRef(onKillTerminal);
+  onKillTerminalRef.current = onKillTerminal;
   const terminalsRef = useRef(terminals);
   terminalsRef.current = terminals;
   const activeTerminalIdRef = useRef(activeTerminalId);
@@ -69,6 +78,14 @@ export function TerminalPanel({
         if (hasProjectRef.current) {
           onCreateTerminalRef.current();
           dispatchGlobalCommand("focus-terminal");
+        }
+        return;
+      }
+      if (command === "close-terminal") {
+        event.preventDefault();
+        const activeId = activeTerminalIdRef.current;
+        if (activeId) {
+          onKillTerminalRef.current(activeId);
         }
         return;
       }
@@ -227,6 +244,7 @@ export function TerminalPanel({
           onResize={onResize}
           onScrollChange={onScrollChange}
           onClear={onClearTerminal}
+          onOpenFileLink={onOpenFileLink}
         />
       )}
     </section>

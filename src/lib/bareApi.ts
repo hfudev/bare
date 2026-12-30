@@ -307,6 +307,17 @@ export function deletePath(
   return invoke<void>("delete_path", { rootPath, relPath });
 }
 
+export function resolveExistingFile(
+  rawPath: string,
+  baseDir: string | null,
+): Promise<string | null> {
+  return invoke<string | null>("resolve_existing_file", { rawPath, baseDir });
+}
+
+export function openExternalUrl(url: string): Promise<void> {
+  return invoke<void>("open_external_url", { url });
+}
+
 export function getEditorSettings(): Promise<EditorSettings> {
   return invoke<EditorSettings>("get_editor_settings");
 }

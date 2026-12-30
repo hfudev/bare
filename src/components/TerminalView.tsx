@@ -5,6 +5,7 @@ import {
   type FormEvent,
   type KeyboardEvent,
   memo,
+  type MouseEvent,
   type ReactNode,
   useCallback,
   useEffect,
@@ -16,6 +17,7 @@ import {
 
 import {
   isMacPlatform,
+  openExternalUrl,
   type TerminalColor,
   type TerminalLine,
   type TerminalSnapshot,
@@ -38,6 +40,12 @@ interface TerminalViewProps {
   onResize: (cols: number, rows: number) => void;
   onScrollChange: (offset: number) => void;
   onClear?: () => void;
+  onOpenFileLink?: (
+    rawPath: string,
+    line: number | null,
+    col: number | null,
+    cwd: string,
+  ) => void;
 }
 
 const DEFAULT_FONT_SIZE = 13;
@@ -266,6 +274,54 @@ function clearSelectionWithin(root: HTMLElement | null): void {
   }
 }
 
+function reconstructLineText(line: TerminalLine): string {
+  let text = "";
+  let col = 0;
+  for (const span of line.spans) {
+    if (span.start_col > col) {
+      text += " ".repeat(span.start_col - col);
+    }
+    text += span.text;
+    col = span.start_col + span.col_width;
+  }
+  return text;
+}
+
+function extractTokenAtCol(text: string, col: number): string | null {
+  if (!text || col < 0 || col >= text.length || /\s/.test(text[col])) {
+    return null;
+  }
+  let start = col;
+  while (start > 0 && !/\s/.test(text[start - 1])) {
+    start -= 1;
+  }
+  let end = col + 1;
+  while (end < text.length && !/\s/.test(text[end])) {
+    end += 1;
+  }
+  const cleaned = text
+    .slice(start, end)
+    .replace(/^['"`(\[<]+/, "")
+    .replace(/['"`)\]>.,;:]+$/, "");
+  return cleaned || null;
+}
+
+function parseFileLinkToken(token: string): {
+  rawPath: string;
+  line: number | null;
+  col: number | null;
+} | null {
+  const match = /^(.+?)(?::(\d+)(?::(\d+))?)?$/.exec(token);
+  if (!match || !match[1]) {
+    return null;
+  }
+  return {
+    rawPath: match[1],
+    line: match[2] ? Math.max(1, Number(match[2])) : null,
+    col: match[3] ? Math.max(1, Number(match[3])) : null,
+  };
+}
+
 /**
  * Lightweight DOM terminal viewport consuming run-length-encoded `TerminalSnapshot` frames.
  *
@@ -283,6 +339,7 @@ export function TerminalView({
   onResize,
   onScrollChange,
   onClear,
+  onOpenFileLink,
 }: TerminalViewProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const screenRef = useRef<HTMLDivElement>(null);
@@ -485,9 +542,40 @@ export function TerminalView({
     [onScrollChange, scrollOffset, snapshot],
   );
 
-  const handleMouseUp = () => {
+  const handleMouseUp = (event: MouseEvent<HTMLDivElement>) => {
     if (disabled) {
       return;
+    }
+    const modHeld = isMac ? event.metaKey : event.ctrlKey;
+    if (
+      modHeld &&
+      !event.altKey &&
+      !event.shiftKey &&
+      event.button === 0 &&
+      !hasActiveSelectionWithin(screenRef.current) &&
+      snapshot &&
+      screenRef.current
+    ) {
+      const rect = screenRef.current.getBoundingClientRect();
+      const row = Math.floor((event.clientY - rect.top - PADDING_Y) / metrics.cellHeight);
+      const col = Math.floor((event.clientX - rect.left - PADDING_X) / metrics.cellWidth);
+      const line = snapshot.lines[row];
+      if (line) {
+        const token = extractTokenAtCol(reconstructLineText(line), col);
+        if (token) {
+          if (/^https?:\/\/\S+$/i.test(token)) {
+            event.preventDefault();
+            void openExternalUrl(token).catch(() => {});
+            return;
+          }
+          const parsed = parseFileLinkToken(token);
+          if (parsed && onOpenFileLink) {
+            event.preventDefault();
+            onOpenFileLink(parsed.rawPath, parsed.line, parsed.col, snapshot.cwd || "");
+            return;
+          }
+        }
+      }
     }
     if (!hasActiveSelectionWithin(screenRef.current)) {
       focusInput();

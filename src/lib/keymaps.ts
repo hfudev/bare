@@ -5,6 +5,7 @@ export type PaneCommand =
   | "focus-terminal"
   | "focus-editor"
   | "new-terminal"
+  | "close-terminal"
   | "prev-tab"
   | "next-tab";
 

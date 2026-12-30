@@ -417,6 +417,47 @@ async fn delete_path(root_path: String, rel_path: String) -> Result<(), String> 
 }
 
 #[tauri::command]
+async fn resolve_existing_file(
+    raw_path: String,
+    base_dir: Option<String>,
+) -> Result<Option<String>, String> {
+    spawn_worker("workspace", move || {
+        Ok(workspace::resolve_existing_file(
+            &raw_path,
+            base_dir.as_deref(),
+        ))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn open_external_url(url: String) -> Result<(), String> {
+    let trimmed = url.trim().to_string();
+    if !trimmed.starts_with("http://") && !trimmed.starts_with("https://") {
+        return Err("only http:// and https:// URLs are supported".into());
+    }
+    spawn_worker("open_url", move || {
+        #[cfg(target_os = "macos")]
+        let status = std::process::Command::new("open").arg(&trimmed).status();
+        #[cfg(target_os = "windows")]
+        let status = std::process::Command::new("cmd")
+            .args(["/C", "start", "", &trimmed])
+            .status();
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let status = std::process::Command::new("xdg-open")
+            .arg(&trimmed)
+            .status();
+
+        let status = status.map_err(|err| format!("failed to open URL: {err}"))?;
+        if !status.success() {
+            return Err(format!("open URL exited with {status}"));
+        }
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
 async fn get_editor_settings() -> Result<formatter::EditorSettings, String> {
     spawn_worker("settings", || Ok(formatter::load_settings())).await
 }
@@ -700,6 +741,8 @@ pub fn run() {
             create_directory,
             rename_path,
             delete_path,
+            resolve_existing_file,
+            open_external_url,
             get_editor_settings,
             ensure_settings_file,
             set_editor_theme,

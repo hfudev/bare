@@ -1,15 +1,51 @@
 import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
 
-import { listProjectFiles, type ProjectFile } from "../lib/bareApi";
+import { basename, listProjectFiles, type ProjectFile } from "../lib/bareApi";
 
 interface QuickOpenDialogProps {
   open: boolean;
   projectRoot: string | null;
+  activeFilePath?: string | null;
   onClose: () => void;
-  onSelectFile: (absPath: string, relPath: string) => void;
+  onSelectFile: (
+    absPath: string,
+    relPath: string,
+    jump?: { line: number; col: number },
+  ) => void;
+  onJumpActiveLine?: (line: number, col: number) => void;
 }
 
 const MAX_DISPLAY_RESULTS = 50;
+
+interface ParsedQuery {
+  fileQuery: string;
+  line: number | null;
+  col: number | null;
+  lineOnly: boolean;
+}
+
+function parseQuickOpenQuery(raw: string): ParsedQuery {
+  const trimmed = raw.trim();
+  const lineOnlyMatch = /^:(\d+)(?::(\d+))?$/.exec(trimmed);
+  if (lineOnlyMatch) {
+    return {
+      fileQuery: "",
+      line: Math.max(1, Number(lineOnlyMatch[1])),
+      col: lineOnlyMatch[2] ? Math.max(1, Number(lineOnlyMatch[2])) : 1,
+      lineOnly: true,
+    };
+  }
+  const suffixMatch = /^(.*?):(\d+)(?::(\d+))?$/.exec(trimmed);
+  if (suffixMatch && suffixMatch[1].length > 0) {
+    return {
+      fileQuery: suffixMatch[1],
+      line: Math.max(1, Number(suffixMatch[2])),
+      col: suffixMatch[3] ? Math.max(1, Number(suffixMatch[3])) : 1,
+      lineOnly: false,
+    };
+  }
+  return { fileQuery: trimmed, line: null, col: null, lineOnly: false };
+}
 
 function scoreFile(file: ProjectFile, rawQuery: string): number {
   const query = rawQuery.trim().toLowerCase();
@@ -44,8 +80,10 @@ function scoreFile(file: ProjectFile, rawQuery: string): number {
 export function QuickOpenDialog({
   open,
   projectRoot,
+  activeFilePath,
   onClose,
   onSelectFile,
+  onJumpActiveLine,
 }: QuickOpenDialogProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -136,13 +174,18 @@ export function QuickOpenDialog({
     };
   }, [open, projectRoot]);
 
+  const parsed = useMemo(() => parseQuickOpenQuery(query), [query]);
+
   const results = useMemo(() => {
+    if (parsed.lineOnly) {
+      return [];
+    }
     const scored = files
-      .map((file) => ({ file, score: scoreFile(file, query) }))
+      .map((file) => ({ file, score: scoreFile(file, parsed.fileQuery) }))
       .filter((item) => item.score >= 0)
       .sort((a, b) => b.score - a.score || a.file.rel_path.localeCompare(b.file.rel_path));
     return scored.slice(0, MAX_DISPLAY_RESULTS).map((item) => item.file);
-  }, [files, query]);
+  }, [files, parsed.fileQuery, parsed.lineOnly]);
 
   useEffect(() => {
     setSelectedIndex(0);
@@ -156,8 +199,19 @@ export function QuickOpenDialog({
   }, [selectedIndex]);
 
   const pick = (file: ProjectFile) => {
-    onSelectFile(file.abs_path, file.rel_path);
+    const jump =
+      parsed.line !== null
+        ? { line: parsed.line, col: parsed.col ?? 1 }
+        : undefined;
+    onSelectFile(file.abs_path, file.rel_path, jump);
     dialogRef.current?.close();
+  };
+
+  const pickActiveLine = () => {
+    if (parsed.line !== null && activeFilePath && onJumpActiveLine) {
+      onJumpActiveLine(parsed.line, parsed.col ?? 1);
+      dialogRef.current?.close();
+    }
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
@@ -166,16 +220,24 @@ export function QuickOpenDialog({
     }
     if (event.key === "ArrowDown") {
       event.preventDefault();
-      setSelectedIndex((prev) =>
-        results.length === 0 ? 0 : (prev + 1) % results.length,
-      );
+      if (!parsed.lineOnly) {
+        setSelectedIndex((prev) =>
+          results.length === 0 ? 0 : (prev + 1) % results.length,
+        );
+      }
     } else if (event.key === "ArrowUp") {
       event.preventDefault();
-      setSelectedIndex((prev) =>
-        results.length === 0 ? 0 : (prev - 1 + results.length) % results.length,
-      );
+      if (!parsed.lineOnly) {
+        setSelectedIndex((prev) =>
+          results.length === 0 ? 0 : (prev - 1 + results.length) % results.length,
+        );
+      }
     } else if (event.key === "Enter") {
       event.preventDefault();
+      if (parsed.lineOnly) {
+        pickActiveLine();
+        return;
+      }
       const target = results[selectedIndex];
       if (target) {
         pick(target);
@@ -197,7 +259,7 @@ export function QuickOpenDialog({
             ref={inputRef}
             type="text"
             className="quick-open-input"
-            placeholder="Open file by name…"
+            placeholder="Open file or :line…"
             aria-label="Filter files"
             value={query}
             onChange={(event) => setQuery(event.target.value)}
@@ -214,7 +276,30 @@ export function QuickOpenDialog({
         </div>
 
         <div ref={listRef} className="quick-open-list" role="listbox">
-          {loading ? (
+          {parsed.lineOnly ? (
+            activeFilePath && parsed.line !== null ? (
+              <button
+                type="button"
+                role="option"
+                aria-selected
+                data-index={0}
+                className="quick-open-item quick-open-item--active"
+                onClick={pickActiveLine}
+              >
+                <span className="quick-open-name">
+                  Go to line {parsed.line}
+                  {parsed.col && parsed.col > 1 ? `:${parsed.col}` : ""}
+                </span>
+                <span className="quick-open-path">
+                  {basename(activeFilePath)}
+                </span>
+              </button>
+            ) : (
+              <div className="quick-open-empty">
+                Open a file first to jump to a line.
+              </div>
+            )
+          ) : loading ? (
             <div className="quick-open-empty">Indexing project files…</div>
           ) : results.length === 0 ? (
             <div className="quick-open-empty">No matching files.</div>
