@@ -1,4 +1,5 @@
 mod formatter;
+mod git;
 mod lsp;
 #[cfg(target_os = "macos")]
 mod macos;
@@ -361,6 +362,11 @@ async fn run_gui_handoff_listener(app: AppHandle) {
 
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
+}
+
+#[tauri::command]
+async fn list_git_worktrees(project_root: String) -> Result<Option<git::GitWorktreeInfo>, String> {
+    Ok(git::discover_git_worktrees(project_root).await)
 }
 
 #[tauri::command]
@@ -777,6 +783,7 @@ pub fn run() {
             send_terminal_input,
             resize_terminal,
             subscribe_terminal,
+            list_git_worktrees,
             list_directory,
             list_project_files,
             search_project_text,
