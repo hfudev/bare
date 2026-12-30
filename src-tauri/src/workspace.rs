@@ -400,6 +400,178 @@ pub fn write_file_text(path: &str, content: &str) -> Result<(), String> {
     fs::write(path, content.as_bytes()).map_err(|err| format!("failed to write {path}: {err}"))
 }
 
+fn resolve_contained_rel_path(
+    root_path: &str,
+    rel_path: &str,
+    allow_missing_leaf: bool,
+) -> Result<(PathBuf, PathBuf), String> {
+    let root = fs::canonicalize(root_path)
+        .map_err(|err| format!("invalid project root {root_path}: {err}"))?;
+    if !root.is_dir() {
+        return Err(format!("project root is not a directory: {root_path}"));
+    }
+
+    let trimmed = rel_path.trim().trim_start_matches(['/', '\\']);
+    if trimmed.is_empty() || trimmed == "." {
+        return Err("path cannot be project root".into());
+    }
+
+    let mut candidate = root.clone();
+    let mut saw_normal = false;
+    for component in Path::new(trimmed).components() {
+        match component {
+            Component::Normal(part) => {
+                if part == ".git" {
+                    return Err("cannot modify .git directory".into());
+                }
+                candidate.push(part);
+                saw_normal = true;
+            }
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err(format!("path escapes project root: {rel_path}"));
+            }
+        }
+    }
+    if !saw_normal {
+        return Err(format!("invalid path: {rel_path}"));
+    }
+
+    if allow_missing_leaf {
+        let mut ancestor = candidate.parent();
+        while let Some(dir) = ancestor {
+            if dir.exists() {
+                let canon = fs::canonicalize(dir)
+                    .map_err(|err| format!("cannot access parent directory: {err}"))?;
+                if !canon.starts_with(&root) {
+                    return Err(format!("path escapes project root: {rel_path}"));
+                }
+                let suffix = candidate
+                    .strip_prefix(dir)
+                    .map_err(|_| format!("path escapes project root: {rel_path}"))?;
+                return Ok((root, canon.join(suffix)));
+            }
+            if dir == root {
+                break;
+            }
+            ancestor = dir.parent();
+        }
+        return Ok((root, candidate));
+    }
+
+    let meta = fs::symlink_metadata(&candidate)
+        .map_err(|err| format!("cannot access {rel_path}: {err}"))?;
+    if let Some(parent) = candidate.parent() {
+        let canon_parent = fs::canonicalize(parent)
+            .map_err(|err| format!("cannot access parent directory: {err}"))?;
+        if !canon_parent.starts_with(&root) {
+            return Err(format!("path escapes project root: {rel_path}"));
+        }
+        if meta.file_type().is_symlink() {
+            let name = candidate
+                .file_name()
+                .ok_or_else(|| format!("invalid path: {rel_path}"))?;
+            return Ok((root, canon_parent.join(name)));
+        }
+    }
+    let canonical_target = fs::canonicalize(&candidate)
+        .map_err(|err| format!("cannot access {rel_path}: {err}"))?;
+    if !canonical_target.starts_with(&root) {
+        return Err(format!("path escapes project root: {rel_path}"));
+    }
+    if canonical_target == root {
+        return Err("path cannot be project root".into());
+    }
+    Ok((root, canonical_target))
+}
+
+fn entry_for_path(root: &Path, path: &Path, is_dir: bool) -> FileEntry {
+    let name = path
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    FileEntry {
+        name,
+        rel_path: to_rel_path(root, path),
+        abs_path: path.display().to_string(),
+        is_dir,
+        ignored: false,
+    }
+}
+
+/// Creates a new empty file at `rel_path` inside `root_path` (creating parent directories).
+pub fn create_file(root_path: &str, rel_path: &str) -> Result<FileEntry, String> {
+    let (root, target) = resolve_contained_rel_path(root_path, rel_path, true)?;
+    if target.exists() || target.symlink_metadata().is_ok() {
+        return Err(format!("already exists: {rel_path}"));
+    }
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|err| format!("failed to create parent directory: {err}"))?;
+    }
+    fs::write(&target, b"").map_err(|err| format!("failed to create file {rel_path}: {err}"))?;
+    let canon = fs::canonicalize(&target).unwrap_or(target);
+    Ok(entry_for_path(&root, &canon, false))
+}
+
+/// Creates a new directory at `rel_path` inside `root_path`.
+pub fn create_directory(root_path: &str, rel_path: &str) -> Result<FileEntry, String> {
+    let (root, target) = resolve_contained_rel_path(root_path, rel_path, true)?;
+    if target.exists() || target.symlink_metadata().is_ok() {
+        return Err(format!("already exists: {rel_path}"));
+    }
+    fs::create_dir_all(&target)
+        .map_err(|err| format!("failed to create directory {rel_path}: {err}"))?;
+    let canon = fs::canonicalize(&target).unwrap_or(target);
+    Ok(entry_for_path(&root, &canon, true))
+}
+
+/// Renames or moves a file/directory within `root_path`.
+pub fn rename_path(
+    root_path: &str,
+    old_rel_path: &str,
+    new_rel_path: &str,
+) -> Result<FileEntry, String> {
+    let (root, source) = resolve_contained_rel_path(root_path, old_rel_path, false)?;
+    let (_, dest) = resolve_contained_rel_path(root_path, new_rel_path, true)?;
+    if source == dest {
+        let is_dir = source.is_dir();
+        return Ok(entry_for_path(&root, &source, is_dir));
+    }
+    if dest.exists() || dest.symlink_metadata().is_ok() {
+        return Err(format!("destination already exists: {new_rel_path}"));
+    }
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|err| format!("failed to create parent directory: {err}"))?;
+    }
+    fs::rename(&source, &dest)
+        .map_err(|err| format!("failed to rename {old_rel_path} to {new_rel_path}: {err}"))?;
+    let is_dir = fs::symlink_metadata(&dest)
+        .map(|meta| meta.file_type().is_dir())
+        .unwrap_or_else(|_| dest.is_dir());
+    let canon = if fs::symlink_metadata(&dest).is_ok_and(|m| m.file_type().is_symlink()) {
+        dest
+    } else {
+        fs::canonicalize(&dest).unwrap_or(dest)
+    };
+    Ok(entry_for_path(&root, &canon, is_dir))
+}
+
+/// Deletes a file, symlink, or directory within `root_path`.
+pub fn delete_path(root_path: &str, rel_path: &str) -> Result<(), String> {
+    let (_, target) = resolve_contained_rel_path(root_path, rel_path, false)?;
+    let meta = fs::symlink_metadata(&target)
+        .map_err(|err| format!("cannot access {rel_path}: {err}"))?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+        fs::remove_file(&target)
+            .map_err(|err| format!("failed to delete {rel_path}: {err}"))
+    } else {
+        fs::remove_dir_all(&target)
+            .map_err(|err| format!("failed to delete directory {rel_path}: {err}"))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -499,5 +671,41 @@ mod tests {
         let binary = dir.path().join("bin.dat");
         fs::write(&binary, b"abc\0def").expect("write binary");
         assert!(read_file_text(&binary.display().to_string()).is_err());
+    }
+
+    #[test]
+    fn creates_renames_deletes_and_guards_boundaries() {
+        let dir = TempDir::new("crud");
+        let root = dir.path();
+        fs::create_dir_all(root.join(".git")).expect("create .git");
+        let root_str = root.display().to_string();
+
+        // Guard root, traversal, and .git modifications.
+        assert!(create_file(&root_str, "../escape.txt").is_err());
+        assert!(create_file(&root_str, ".git/evil").is_err());
+        assert!(create_directory(&root_str, ".git/hooks2").is_err());
+        assert!(delete_path(&root_str, ".").is_err());
+        assert!(delete_path(&root_str, ".git").is_err());
+
+        let created_dir = create_directory(&root_str, "notes/sub").expect("create dir");
+        assert!(created_dir.is_dir);
+        assert_eq!(created_dir.rel_path, "notes/sub");
+
+        let created_file = create_file(&root_str, "notes/sub/todo.md").expect("create file");
+        assert!(!created_file.is_dir);
+        assert!(Path::new(&created_file.abs_path).is_file());
+        assert!(create_file(&root_str, "notes/sub/todo.md").is_err());
+
+        let renamed =
+            rename_path(&root_str, "notes/sub/todo.md", "notes/done.md").expect("rename file");
+        assert_eq!(renamed.rel_path, "notes/done.md");
+        assert!(!Path::new(&created_file.abs_path).exists());
+        assert!(Path::new(&renamed.abs_path).is_file());
+
+        delete_path(&root_str, "notes/done.md").expect("delete file");
+        assert!(!Path::new(&renamed.abs_path).exists());
+
+        delete_path(&root_str, "notes").expect("delete dir");
+        assert!(!root.join("notes").exists());
     }
 }

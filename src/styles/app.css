@@ -811,6 +811,24 @@
     font-weight: 500;
   }
 
+  .tree-row--focused {
+    outline: 1px solid var(--accent-color);
+    outline-offset: -1px;
+  }
+
+  .file-tree:focus-visible {
+    outline: none;
+  }
+
+  .tree-inline-form {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 6px 8px;
+    border-block-end: 1px solid var(--border-color);
+    background-color: var(--bg-pane);
+  }
+
   .tree-row--ignored {
     opacity: 0.52;
   }

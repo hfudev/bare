@@ -669,6 +669,98 @@ export function App() {
     [updateProjectEditor],
   );
 
+  const handlePathRenamed = useCallback(
+    (
+      oldAbsPath: string,
+      newAbsPath: string,
+      newRelPath: string,
+      isDir: boolean,
+    ) => {
+      const projectId = activeProjectIdRef.current;
+      if (!projectId) {
+        return;
+      }
+      const project =
+        projectsRef.current.find((item) => item.id === projectId) ?? null;
+      const oldPrefix = `${oldAbsPath.replace(/\/+$/, "")}/`;
+      updateProjectEditor(projectId, (state) => {
+        let changed = false;
+        const nextTabs = state.tabs.map((tab) => {
+          const matchesExact = tab.path === oldAbsPath;
+          const matchesChild = isDir && tab.path.startsWith(oldPrefix);
+          if (!matchesExact && !matchesChild) {
+            return tab;
+          }
+          changed = true;
+          const nextPath = matchesExact
+            ? newAbsPath
+            : `${newAbsPath.replace(/\/+$/, "")}/${tab.path.slice(oldPrefix.length)}`;
+          const nextRel = matchesExact
+            ? newRelPath
+            : relativePathFrom(project?.root_path ?? null, nextPath);
+          const nextLang = detectLanguageId(nextPath);
+          void lspDidClose(tab.path).catch(() => {});
+          void lspDidOpen(
+            nextPath,
+            nextLang,
+            tab.content,
+            project?.root_path ?? null,
+          ).catch(() => {});
+          return {
+            ...tab,
+            path: nextPath,
+            name: basename(nextPath),
+            relPath: nextRel,
+            language: nextLang,
+          };
+        });
+        if (!changed) {
+          return state;
+        }
+        let nextActive = state.activePath;
+        if (state.activePath === oldAbsPath) {
+          nextActive = newAbsPath;
+        } else if (isDir && state.activePath?.startsWith(oldPrefix)) {
+          nextActive = `${newAbsPath.replace(/\/+$/, "")}/${state.activePath.slice(oldPrefix.length)}`;
+        }
+        return { tabs: nextTabs, activePath: nextActive };
+      });
+    },
+    [updateProjectEditor],
+  );
+
+  const handlePathDeleted = useCallback(
+    (absPath: string, isDir: boolean) => {
+      const projectId = activeProjectIdRef.current;
+      if (!projectId) {
+        return;
+      }
+      const prefix = `${absPath.replace(/\/+$/, "")}/`;
+      updateProjectEditor(projectId, (state) => {
+        const remaining = state.tabs.filter((tab) => {
+          const match = tab.path === absPath || (isDir && tab.path.startsWith(prefix));
+          if (match) {
+            void lspDidClose(tab.path).catch(() => {});
+          }
+          return !match;
+        });
+        if (remaining.length === state.tabs.length) {
+          return state;
+        }
+        const activeStillOpen =
+          state.activePath &&
+          remaining.some((tab) => tab.path === state.activePath);
+        return {
+          tabs: remaining,
+          activePath: activeStillOpen
+            ? state.activePath
+            : (remaining[0]?.path ?? null),
+        };
+      });
+    },
+    [updateProjectEditor],
+  );
+
   const handleCloseTab = useCallback(
     (path: string) => {
       const projectId = activeProjectIdRef.current;
@@ -1466,6 +1558,8 @@ export function App() {
             }
           }}
           onOpenFile={(absPath, relPath) => void handleOpenFile(absPath, relPath)}
+          onPathRenamed={handlePathRenamed}
+          onPathDeleted={handlePathDeleted}
           onOpenMatch={(absPath, relPath, line, col) => {
             recordJumpOrigin({ path: absPath, line, col });
             void handleOpenFile(absPath, relPath, { line, col });

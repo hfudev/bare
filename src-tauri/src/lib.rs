@@ -384,6 +384,39 @@ async fn write_file_text(path: String, content: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+async fn create_file(
+    root_path: String,
+    rel_path: String,
+) -> Result<workspace::FileEntry, String> {
+    spawn_worker("workspace", move || workspace::create_file(&root_path, &rel_path)).await
+}
+
+#[tauri::command]
+async fn create_directory(
+    root_path: String,
+    rel_path: String,
+) -> Result<workspace::FileEntry, String> {
+    spawn_worker("workspace", move || workspace::create_directory(&root_path, &rel_path)).await
+}
+
+#[tauri::command]
+async fn rename_path(
+    root_path: String,
+    old_rel_path: String,
+    new_rel_path: String,
+) -> Result<workspace::FileEntry, String> {
+    spawn_worker("workspace", move || {
+        workspace::rename_path(&root_path, &old_rel_path, &new_rel_path)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn delete_path(root_path: String, rel_path: String) -> Result<(), String> {
+    spawn_worker("workspace", move || workspace::delete_path(&root_path, &rel_path)).await
+}
+
+#[tauri::command]
 async fn get_editor_settings() -> Result<formatter::EditorSettings, String> {
     spawn_worker("settings", || Ok(formatter::load_settings())).await
 }
@@ -658,6 +691,10 @@ pub fn run() {
             search_project_text,
             read_file_text,
             write_file_text,
+            create_file,
+            create_directory,
+            rename_path,
+            delete_path,
             get_editor_settings,
             ensure_settings_file,
             set_editor_theme,

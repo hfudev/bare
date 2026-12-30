@@ -273,6 +273,39 @@ export function writeFileText(
   return invoke<void>("write_file_text", { path, content });
 }
 
+export function createFile(
+  rootPath: string,
+  relPath: string,
+): Promise<FileEntry> {
+  return invoke<FileEntry>("create_file", { rootPath, relPath });
+}
+
+export function createDirectory(
+  rootPath: string,
+  relPath: string,
+): Promise<FileEntry> {
+  return invoke<FileEntry>("create_directory", { rootPath, relPath });
+}
+
+export function renamePath(
+  rootPath: string,
+  oldRelPath: string,
+  newRelPath: string,
+): Promise<FileEntry> {
+  return invoke<FileEntry>("rename_path", {
+    rootPath,
+    oldRelPath,
+    newRelPath,
+  });
+}
+
+export function deletePath(
+  rootPath: string,
+  relPath: string,
+): Promise<void> {
+  return invoke<void>("delete_path", { rootPath, relPath });
+}
+
 export function getEditorSettings(): Promise<EditorSettings> {
   return invoke<EditorSettings>("get_editor_settings");
 }

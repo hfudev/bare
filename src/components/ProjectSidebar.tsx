@@ -22,6 +22,13 @@ interface ProjectSidebarProps {
   onCloseProject: (projectId: string) => void;
   onSidebarModeChange: (mode: SidebarMode) => void;
   onOpenFile: (absPath: string, relPath: string) => void;
+  onPathRenamed?: (
+    oldAbsPath: string,
+    newAbsPath: string,
+    newRelPath: string,
+    isDir: boolean,
+  ) => void;
+  onPathDeleted?: (absPath: string, isDir: boolean) => void;
   onOpenMatch: (
     absPath: string,
     relPath: string,
@@ -46,6 +53,8 @@ export function ProjectSidebar({
   onCloseProject,
   onSidebarModeChange,
   onOpenFile,
+  onPathRenamed,
+  onPathDeleted,
   onOpenMatch,
 }: ProjectSidebarProps) {
   const [pathDraft, setPathDraft] = useState("");
@@ -238,6 +247,8 @@ export function ProjectSidebar({
               projectRoot={activeProjectRoot}
               activeFilePath={activeFilePath}
               onOpenFile={onOpenFile}
+              onPathRenamed={onPathRenamed}
+              onPathDeleted={onPathDeleted}
             />
           ) : (
             <ProjectSearch
