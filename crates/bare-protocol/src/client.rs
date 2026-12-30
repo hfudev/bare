@@ -1,4 +1,5 @@
 use std::env;
+use std::fs;
 use std::io::{self, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -312,19 +313,37 @@ pub fn shutdown_and_wait(endpoint: &Endpoint) -> Result<bool, ClientError> {
     }
 }
 
-/// Locates `bare-server` next to the current executable or on `PATH`.
+fn find_sibling_binary(exe: &Path, bin_name: &str) -> Option<PathBuf> {
+    if let Ok(resolved) = fs::canonicalize(exe)
+        && let Some(dir) = resolved.parent()
+    {
+        let sibling = dir.join(bin_name);
+        if sibling.is_file() {
+            return Some(sibling);
+        }
+    }
+
+    let dir = exe.parent()?;
+    let sibling = dir.join(bin_name);
+    sibling.is_file().then_some(sibling)
+}
+
+/// Locates `bare-server` next to the current executable (following symlinks) or on `PATH`.
 pub fn find_server_binary() -> Result<PathBuf, ClientError> {
     let bin_name = format!("bare-server{}", env::consts::EXE_SUFFIX);
     let mut searched = Vec::new();
 
-    if let Ok(exe) = env::current_exe()
-        && let Some(dir) = exe.parent()
-    {
-        let sibling = dir.join(&bin_name);
-        if sibling.is_file() {
+    if let Ok(exe) = env::current_exe() {
+        if let Some(sibling) = find_sibling_binary(&exe, &bin_name) {
             return Ok(sibling);
         }
-        searched.push(sibling.display().to_string());
+        searched.push(
+            fs::canonicalize(&exe)
+                .unwrap_or(exe)
+                .parent()
+                .map(|dir| dir.join(&bin_name).display().to_string())
+                .unwrap_or_else(|| bin_name.clone()),
+        );
     }
 
     if let Some(path_var) = env::var_os("PATH") {
@@ -401,5 +420,36 @@ pub fn ensure_server(endpoint: &Endpoint) -> Result<ServerStatus, ClientError> {
             )));
         }
         thread::sleep(START_POLL_INTERVAL);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::os::unix::fs::symlink;
+
+    use super::*;
+
+    #[test]
+    fn finds_sibling_binary_through_symlink() {
+        let root = env::temp_dir().join(format!("bare-client-symlink-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let app_dir = root.join("app");
+        let bin_dir = root.join("bin");
+        fs::create_dir_all(&app_dir).expect("create app dir");
+        fs::create_dir_all(&bin_dir).expect("create bin dir");
+
+        let bare = app_dir.join("bare");
+        let server = app_dir.join("bare-server");
+        fs::write(&bare, "").expect("write bare");
+        fs::write(&server, "").expect("write bare-server");
+
+        let link = bin_dir.join("bare");
+        symlink(&bare, &link).expect("create symlink");
+
+        let found = find_sibling_binary(&link, "bare-server");
+        let expected = fs::canonicalize(&server).expect("canonicalize server");
+        assert_eq!(found, Some(expected));
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

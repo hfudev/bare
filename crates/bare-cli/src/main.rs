@@ -186,9 +186,10 @@ fn find_project_root(file_path: &Path) -> PathBuf {
 
 /// Launches the desktop GUI (`.app` via `open -a` on macOS, or sibling `bare-desktop` binary).
 fn launch_gui() -> Result<bool, String> {
-    let Ok(exe) = env::current_exe() else {
+    let Ok(raw_exe) = env::current_exe() else {
         return Ok(false);
     };
+    let exe = fs::canonicalize(&raw_exe).unwrap_or(raw_exe);
 
     #[cfg(target_os = "macos")]
     {
@@ -576,5 +577,29 @@ mod tests {
                 action: PluginCommand::Remove { ref id }
             }) if id == "go"
         ));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn finds_enclosing_app_bundle_through_symlink() {
+        use std::os::unix::fs::symlink;
+
+        let root = env::temp_dir().join(format!("bare-cli-symlink-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let macos_dir = root.join("Bare.app/Contents/MacOS");
+        let bin_dir = root.join("bin");
+        fs::create_dir_all(&macos_dir).expect("create MacOS dir");
+        fs::create_dir_all(&bin_dir).expect("create bin dir");
+
+        let bare = macos_dir.join("bare");
+        fs::write(&bare, "").expect("write bare");
+        let link = bin_dir.join("bare");
+        symlink(&bare, &link).expect("create symlink");
+
+        let resolved = fs::canonicalize(&link).expect("canonicalize symlink");
+        let expected = fs::canonicalize(root.join("Bare.app")).expect("canonicalize app");
+        assert_eq!(find_enclosing_app_bundle(&resolved), Some(expected));
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

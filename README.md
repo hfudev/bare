@@ -30,11 +30,18 @@ cargo build --workspace
 pnpm run bundle:macos
 ```
 
-## Downloads (GitHub Actions)
+## Install & Downloads (Homebrew / GitHub Actions)
 
-The **Build & Bundle** workflow (`.github/workflows/build.yml`) builds downloadable macOS artifacts (`Bare-macos-arm64.dmg` and `Bare-macos-arm64.tar.gz`) on every push/PR to `main`, on `v*` tags (attached to a GitHub Release alongside `x64`), and on manual **Run workflow** dispatch (with an optional `build_intel` toggle).
+On macOS, install via the in-repo Homebrew Cask (places `Bare.app` in `/Applications`, links the `bare` CLI onto `PATH`, and strips the ad-hoc quarantine attribute in `postflight_steps`):
 
-Bundles are ad-hoc signed rather than notarized. On first launch after downloading, clear Gatekeeper quarantine once if macOS blocks opening:
+```sh
+brew tap hfudev/bare https://github.com/hfudev/bare
+brew install --cask hfudev/bare/bare
+```
+
+The **Build & Bundle** workflow (`.github/workflows/build.yml`) builds downloadable macOS artifacts (`Bare-macos-arm64.dmg` and `Bare-macos-arm64.tar.gz`) on every push/PR to `main`, on manual **Run workflow** dispatch (with an optional `build_intel` toggle), and on `v*` tags (`git tag v0.1.0 && git push origin v0.1.0`), where it publishes both `arm64` and `x64` artifacts plus `SHA256SUMS.txt` to a GitHub Release and automatically updates `Casks/bare.rb` on `main`.
+
+Bundles are ad-hoc signed rather than notarized. If you install a DMG/tarball manually instead of via Homebrew, clear Gatekeeper quarantine once on first launch if macOS blocks opening:
 
 ```sh
 xattr -cr /Applications/Bare.app
