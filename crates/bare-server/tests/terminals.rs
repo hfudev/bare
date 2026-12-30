@@ -375,3 +375,130 @@ fn hands_off_open_targets_to_live_and_queued_gui_subscribers() {
     drop(reader);
     env.shutdown();
 }
+
+#[test]
+fn remembers_active_terminal_per_project_and_updates_on_kill() {
+    let mut env = TestEnv::start();
+    let proj_a = client::open_project(&env.endpoint, &env.proj_a.display().to_string())
+        .expect("open project A");
+    let proj_b = client::open_project(&env.endpoint, &env.proj_b.display().to_string())
+        .expect("open project B");
+
+    let a1 = client::create_terminal(&env.endpoint, &proj_a.id, 80, 24, None)
+        .expect("create a1");
+    let a2 = client::create_terminal(&env.endpoint, &proj_a.id, 80, 24, None)
+        .expect("create a2");
+    let b1 = client::create_terminal(&env.endpoint, &proj_b.id, 80, 24, None)
+        .expect("create b1");
+    let b2 = client::create_terminal(&env.endpoint, &proj_b.id, 80, 24, None)
+        .expect("create b2");
+
+    // Default cwd tracks each project's root path.
+    assert_eq!(a1.cwd, proj_a.root_path);
+    assert_eq!(b1.cwd, proj_b.root_path);
+
+    // Reject cross-project terminal activation.
+    assert!(
+        client::set_active_terminal(&env.endpoint, &proj_a.id, &b1.id).is_err(),
+        "must reject setting another project's terminal as active"
+    );
+
+    // Independently remember each project's selected tab.
+    client::set_active_terminal(&env.endpoint, &proj_a.id, &a1.id).expect("select a1");
+    client::set_active_terminal(&env.endpoint, &proj_b.id, &b2.id).expect("select b2");
+
+    let projects = client::list_projects(&env.endpoint).expect("list projects");
+    let state_a = projects.iter().find(|p| p.id == proj_a.id).expect("proj A");
+    let state_b = projects.iter().find(|p| p.id == proj_b.id).expect("proj B");
+    assert_eq!(state_a.active_terminal_id.as_deref(), Some(a1.id.as_str()));
+    assert_eq!(state_a.terminal_count, 2);
+    assert_eq!(state_b.active_terminal_id.as_deref(), Some(b2.id.as_str()));
+    assert_eq!(state_b.terminal_count, 2);
+
+    // Switching SubscribeTerminal from A to B emits matching terminal_id, cwd, and output.
+    client::send_terminal_input(&env.endpoint, &a1.id, "echo SWITCH_MARKER_A\n")
+        .expect("marker A");
+    client::send_terminal_input(&env.endpoint, &b2.id, "echo SWITCH_MARKER_B\n")
+        .expect("marker B");
+    let _ = wait_for_output(&env.endpoint, &a1.id, "SWITCH_MARKER_A");
+    let _ = wait_for_output(&env.endpoint, &b2.id, "SWITCH_MARKER_B");
+
+    let stream_a = LocalSocketStream::connect(env.endpoint.to_name().expect("socket name"))
+        .expect("connect stream A");
+    let mut writer_a = stream_a;
+    write_frame(
+        &mut writer_a,
+        &Request::SubscribeTerminal {
+            terminal_id: a1.id.clone(),
+            scroll_offset: 0,
+        },
+    )
+    .expect("subscribe A");
+    let mut reader_a = std::io::BufReader::new(writer_a);
+    match read_frame::<_, Response>(&mut reader_a)
+        .expect("read A")
+        .expect("frame A")
+    {
+        Response::TerminalSnapshot(snap) => {
+            assert_eq!(snap.terminal_id, a1.id);
+            assert!(snap.cwd.starts_with(&proj_a.root_path));
+            assert!(snapshot_text(&snap).contains("SWITCH_MARKER_A"));
+        }
+        other => panic!("expected TerminalSnapshot for A, got {other:?}"),
+    }
+    drop(reader_a);
+
+    let stream_b = LocalSocketStream::connect(env.endpoint.to_name().expect("socket name"))
+        .expect("connect stream B");
+    let mut writer_b = stream_b;
+    write_frame(
+        &mut writer_b,
+        &Request::SubscribeTerminal {
+            terminal_id: b2.id.clone(),
+            scroll_offset: 0,
+        },
+    )
+    .expect("subscribe B");
+    let mut reader_b = std::io::BufReader::new(writer_b);
+    match read_frame::<_, Response>(&mut reader_b)
+        .expect("read B")
+        .expect("frame B")
+    {
+        Response::TerminalSnapshot(snap) => {
+            assert_eq!(snap.terminal_id, b2.id);
+            assert!(snap.cwd.starts_with(&proj_b.root_path));
+            assert!(snapshot_text(&snap).contains("SWITCH_MARKER_B"));
+        }
+        other => panic!("expected TerminalSnapshot for B, got {other:?}"),
+    }
+    drop(reader_b);
+
+    // Killing active tab a1 advances project A to a2; killing a2 clears active_terminal_id.
+    client::kill_terminal(&env.endpoint, &a1.id).expect("kill a1");
+    let after_first_kill = client::list_projects(&env.endpoint).expect("list after kill a1");
+    let state_a = after_first_kill
+        .iter()
+        .find(|p| p.id == proj_a.id)
+        .expect("proj A");
+    assert_eq!(state_a.active_terminal_id.as_deref(), Some(a2.id.as_str()));
+    assert_eq!(state_a.terminal_count, 1);
+
+    client::kill_terminal(&env.endpoint, &a2.id).expect("kill a2");
+    let after_last_kill = client::list_projects(&env.endpoint).expect("list after kill a2");
+    let state_a = after_last_kill
+        .iter()
+        .find(|p| p.id == proj_a.id)
+        .expect("proj A");
+    assert_eq!(state_a.active_terminal_id, None);
+    assert_eq!(state_a.terminal_count, 0);
+
+    // Project B remains unaffected.
+    let state_b = after_last_kill
+        .iter()
+        .find(|p| p.id == proj_b.id)
+        .expect("proj B");
+    assert_eq!(state_b.active_terminal_id.as_deref(), Some(b2.id.as_str()));
+    assert_eq!(state_b.terminal_count, 2);
+
+    env.shutdown();
+}

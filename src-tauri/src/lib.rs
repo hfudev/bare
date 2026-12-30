@@ -5,6 +5,7 @@ mod macos;
 mod plugins;
 mod workspace;
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -57,11 +58,40 @@ where
         .map_err(|err| format!("{label} worker failed: {err}"))?
 }
 
-/// Holds the single active `SubscribeTerminal` background task so switching tabs or projects
-/// cancels the previous socket stream immediately.
-#[derive(Default)]
+/// Holds the single active `SubscribeTerminal` background task and a monotonic generation so
+/// switching tabs or projects atomically cancels the previous stream and drops stale frames.
 struct SubscriptionState {
     task: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
+    generation: Arc<AtomicU64>,
+}
+
+impl Default for SubscriptionState {
+    fn default() -> Self {
+        Self {
+            task: Mutex::new(None),
+            generation: Arc::new(AtomicU64::new(0)),
+        }
+    }
+}
+
+impl SubscriptionState {
+    fn replace<F>(&self, spawn: F) -> u64
+    where
+        F: FnOnce(u64, Arc<AtomicU64>) -> Option<tauri::async_runtime::JoinHandle<()>>,
+    {
+        let mut guard = self.task.lock().unwrap_or_else(|poison| poison.into_inner());
+        let next_gen = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
+        if let Some(previous) = guard.take() {
+            previous.abort();
+        }
+        *guard = spawn(next_gen, Arc::clone(&self.generation));
+        next_gen
+    }
+
+    #[cfg(test)]
+    fn current_generation(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
+    }
 }
 
 async fn run_blocking<T, F>(task: F) -> Result<T, String>
@@ -208,29 +238,31 @@ async fn subscribe_terminal(
     terminal_id: Option<String>,
     scroll_offset: Option<usize>,
 ) -> Result<(), String> {
-    if let Some(previous) = state
-        .task
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner())
-        .take()
-    {
-        previous.abort();
-    }
-
     let Some(terminal_id) = terminal_id else {
+        state.replace(|_, _| None);
         return Ok(());
     };
     let offset = scroll_offset.unwrap_or(0);
     let endpoint = Endpoint::resolve().map_err(|err| err.to_string())?;
 
-    let handle = tauri::async_runtime::spawn(async move {
-        let _ = run_snapshot_stream(app, endpoint, terminal_id, offset).await;
+    state.replace(|expected_gen, generation| {
+        Some(tauri::async_runtime::spawn(async move {
+            let _ = run_snapshot_stream(
+                app,
+                endpoint,
+                terminal_id,
+                offset,
+                expected_gen,
+                generation,
+            )
+            .await;
+        }))
     });
-    *state
-        .task
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner()) = Some(handle);
     Ok(())
+}
+
+fn is_current_generation(generation: &AtomicU64, expected_gen: u64) -> bool {
+    generation.load(Ordering::Acquire) == expected_gen
 }
 
 async fn run_snapshot_stream(
@@ -238,7 +270,13 @@ async fn run_snapshot_stream(
     endpoint: Endpoint,
     terminal_id: String,
     scroll_offset: usize,
+    expected_gen: u64,
+    generation: Arc<AtomicU64>,
 ) -> Result<(), String> {
+    if !is_current_generation(&generation, expected_gen) {
+        return Ok(());
+    }
+
     let stream = match connect_tokio(&endpoint).await {
         Ok(stream) => stream,
         Err(_) => {
@@ -247,16 +285,23 @@ async fn run_snapshot_stream(
                 .await
                 .map_err(|err| err.to_string())?
                 .map_err(|err| err.to_string())?;
+            if !is_current_generation(&generation, expected_gen) {
+                return Ok(());
+            }
             connect_tokio(&endpoint).await?
         }
     };
+
+    if !is_current_generation(&generation, expected_gen) {
+        return Ok(());
+    }
 
     let mut reader = BufReader::new(&stream);
     let mut writer = &stream;
     write_frame_async(
         &mut writer,
         &Request::SubscribeTerminal {
-            terminal_id,
+            terminal_id: terminal_id.clone(),
             scroll_offset,
         },
     )
@@ -267,8 +312,17 @@ async fn run_snapshot_stream(
         .await
         .map_err(|err| err.to_string())?
     {
+        if !is_current_generation(&generation, expected_gen) {
+            break;
+        }
         match frame {
             Response::TerminalSnapshot(snapshot) => {
+                if snapshot.terminal_id != terminal_id {
+                    continue;
+                }
+                if !is_current_generation(&generation, expected_gen) {
+                    break;
+                }
                 if app.emit(TERMINAL_SNAPSHOT_EVENT, snapshot).is_err() {
                     break;
                 }
@@ -841,4 +895,102 @@ pub fn run() {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn subscription_replace_advances_generation_and_aborts_previous_task() {
+        let state = SubscriptionState::default();
+        assert_eq!(state.current_generation(), 0);
+
+        let (cancelled_tx, cancelled_rx) = oneshot::channel::<()>();
+        struct DropSignal(Option<oneshot::Sender<()>>);
+        impl Drop for DropSignal {
+            fn drop(&mut self) {
+                if let Some(tx) = self.0.take() {
+                    let _ = tx.send(());
+                }
+            }
+        }
+
+        let mut captured_gen_1 = 0;
+        let gen_1 = state.replace(|expected_gen, generation| {
+            captured_gen_1 = expected_gen;
+            assert!(is_current_generation(&generation, expected_gen));
+            let signal = DropSignal(Some(cancelled_tx));
+            Some(tauri::async_runtime::spawn(async move {
+                let _signal = signal;
+                std::future::pending::<()>().await;
+            }))
+        });
+        assert_eq!(gen_1, 1);
+        assert_eq!(captured_gen_1, 1);
+
+        let mut gen_1_arc = None;
+        let gen_2 = state.replace(|expected_gen, generation| {
+            assert_eq!(expected_gen, 2);
+            assert!(is_current_generation(&generation, 2));
+            assert!(!is_current_generation(&generation, gen_1));
+            gen_1_arc = Some(generation);
+            Some(tauri::async_runtime::spawn(async move {
+                std::future::pending::<()>().await;
+            }))
+        });
+        assert_eq!(gen_2, 2);
+        assert_eq!(state.current_generation(), 2);
+        tokio::time::timeout(Duration::from_secs(1), cancelled_rx)
+            .await
+            .expect("previous task should abort promptly")
+            .expect("drop signal sender should fire");
+        assert!(!is_current_generation(
+            gen_1_arc.as_ref().expect("captured arc"),
+            gen_1
+        ));
+
+        let gen_3 = state.replace(|_, _| None);
+        assert_eq!(gen_3, 3);
+        assert_eq!(state.current_generation(), 3);
+        assert!(!is_current_generation(
+            gen_1_arc.as_ref().expect("captured arc"),
+            gen_2
+        ));
+    }
+
+    #[tokio::test]
+    async fn subscription_replace_none_aborts_active_task_and_invalidates_generation() {
+        let state = SubscriptionState::default();
+        let (done_tx, done_rx) = oneshot::channel::<()>();
+        struct DropNotify(Option<oneshot::Sender<()>>);
+        impl Drop for DropNotify {
+            fn drop(&mut self) {
+                if let Some(tx) = self.0.take() {
+                    let _ = tx.send(());
+                }
+            }
+        }
+
+        let mut shared_gen = None;
+        let notify = DropNotify(Some(done_tx));
+        let active_gen = state.replace(|_expected_gen, generation| {
+            shared_gen = Some(Arc::clone(&generation));
+            Some(tauri::async_runtime::spawn(async move {
+                let _notify = notify;
+                std::future::pending::<()>().await;
+            }))
+        });
+
+        let cleared_gen = state.replace(|_, _| None);
+        assert!(cleared_gen > active_gen);
+        assert!(!is_current_generation(
+            shared_gen.as_ref().expect("shared generation"),
+            active_gen
+        ));
+        tokio::time::timeout(Duration::from_secs(1), done_rx)
+            .await
+            .expect("clearing subscription should abort active task")
+            .expect("drop notify sender should fire");
+    }
 }

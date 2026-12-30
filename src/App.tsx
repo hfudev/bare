@@ -60,10 +60,13 @@ import {
   setEditorTheme,
   setWordWrap as saveWordWrapSetting,
   subscribeTerminal,
-  type TerminalInfo,
-  type TerminalSnapshot,
   writeFileText,
 } from "./lib/bareApi";
+import {
+  INITIAL_TERMINAL_CONTROLLER_STATE,
+  type TerminalControllerState,
+  TerminalSessionController,
+} from "./lib/terminalController";
 import {
   type AppAction,
   dispatchFocusedCommand,
@@ -247,11 +250,17 @@ export function App() {
   const [error, setError] = useState<string | null>(null);
 
   const [projects, setProjects] = useState<ProjectInfo[]>([]);
-  const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
-  const [terminals, setTerminals] = useState<TerminalInfo[]>([]);
-  const [activeTerminalId, setActiveTerminalId] = useState<string | null>(null);
-  const [snapshot, setSnapshot] = useState<TerminalSnapshot | null>(null);
-  const [scrollOffset, setScrollOffset] = useState(0);
+  const [terminalState, setTerminalState] = useState<TerminalControllerState>(
+    INITIAL_TERMINAL_CONTROLLER_STATE,
+  );
+  const {
+    activeProjectId,
+    activeTerminalId,
+    terminals,
+    snapshot,
+    scrollOffset,
+    loading: terminalsLoading,
+  } = terminalState;
   const [pathFormOpen, setPathFormOpen] = useState(false);
 
   const [sidebarMode, setSidebarMode] = useState<SidebarMode>("files");
@@ -288,7 +297,6 @@ export function App() {
   });
   const [selectedThemeId, setSelectedThemeId] = useState<string | null>(null);
 
-  const selectionVersionRef = useRef(0);
   const activeTerminalIdRef = useRef<string | null>(activeTerminalId);
   activeTerminalIdRef.current = activeTerminalId;
   const activeProjectIdRef = useRef<string | null>(activeProjectId);
@@ -299,6 +307,46 @@ export function App() {
   projectsRef.current = projects;
   const terminalsRef = useRef(terminals);
   terminalsRef.current = terminals;
+  const controllerRef = useRef<TerminalSessionController | null>(null);
+  const getTerminalController = useCallback(() => {
+    if (!controllerRef.current) {
+      controllerRef.current = new TerminalSessionController(
+        {
+          listTerminals,
+          createTerminal,
+          killTerminal,
+          setActiveTerminal,
+          subscribeTerminal,
+        },
+        {
+          onChange: (next) => {
+            activeProjectIdRef.current = next.activeProjectId;
+            activeTerminalIdRef.current = next.activeTerminalId;
+            terminalsRef.current = next.terminals;
+            setTerminalState(next);
+          },
+          onProjectMetaMutated: (
+            projectId,
+            terminalCount,
+            nextActiveTerminalId,
+          ) => {
+            setProjects((prev) =>
+              prev.map((project) =>
+                project.id === projectId
+                  ? {
+                      ...project,
+                      terminal_count: terminalCount,
+                      active_terminal_id: nextActiveTerminalId,
+                    }
+                  : project,
+              ),
+            );
+          },
+        },
+      );
+    }
+    return controllerRef.current;
+  }, []);
   const terminalOpenRef = useRef(terminalOpen);
   terminalOpenRef.current = terminalOpen;
   const workspaceRef = useRef<HTMLDivElement>(null);
@@ -575,162 +623,163 @@ export function App() {
     return nextProjects;
   }, []);
 
-  const activateTerminal = useCallback(
-    async (projectId: string | null, terminalId: string | null, offset = 0) => {
-      setActiveTerminalId(terminalId);
-      setScrollOffset(offset);
-      if (!terminalId) {
-        setSnapshot(null);
-      }
-      if (projectId && terminalId) {
-        void setActiveTerminal(projectId, terminalId).catch(() => {});
-      }
-      await subscribeTerminal(terminalId, offset);
-    },
-    [],
-  );
-
-  const loadProjectTerminals = useCallback(
-    async (project: ProjectInfo | null) => {
-      const version = ++selectionVersionRef.current;
-      if (!project) {
-        setActiveProjectId(null);
-        setTerminals([]);
-        await activateTerminal(null, null, 0);
+  const restoreProjectEditorTabs = useCallback(
+    (project: ProjectInfo) => {
+      if (restoredProjectsRef.current.has(project.id)) {
         return;
       }
-
-      setActiveProjectId(project.id);
-      if (!restoredProjectsRef.current.has(project.id)) {
-        restoredProjectsRef.current.add(project.id);
-        const saved = loadPersistedTabs()[project.root_path];
-        if (saved && saved.paths.length > 0) {
-          void (async () => {
-            const loadedTabs: EditorTab[] = [];
-            for (const filePath of saved.paths) {
-              try {
-                const read = await readFileText(filePath);
-                const lang = detectLanguageId(read.path);
-                loadedTabs.push({
-                  path: read.path,
-                  name: basename(read.path),
-                  relPath: relativePathFrom(project.root_path, read.path),
-                  language: lang,
-                  content: read.content,
-                  savedContent: read.content,
-                  version: 1,
-                  dirty: false,
-                  saving: false,
-                });
-                void lspDidOpen(
-                  read.path,
-                  lang,
-                  read.content,
-                  project.root_path,
-                ).catch(() => {});
-              } catch {
-                // Skip deleted or unreadable files during restore.
-              }
-            }
-            if (loadedTabs.length === 0) {
-              return;
-            }
-            updateProjectEditor(project.id, (state) => {
-              const existingPaths = new Set(state.tabs.map((t) => t.path));
-              const merged = [
-                ...loadedTabs.filter((t) => !existingPaths.has(t.path)),
-                ...state.tabs,
-              ];
-              const preferredActive =
-                state.activePath ??
-                (saved.activePath &&
-                merged.some((t) => t.path === saved.activePath)
-                  ? saved.activePath
-                  : merged[0].path);
-              return { tabs: merged, activePath: preferredActive };
+      restoredProjectsRef.current.add(project.id);
+      const saved = loadPersistedTabs()[project.root_path];
+      if (!saved || saved.paths.length === 0) {
+        return;
+      }
+      void (async () => {
+        const loadedTabs: EditorTab[] = [];
+        for (const filePath of saved.paths) {
+          try {
+            const read = await readFileText(filePath);
+            const lang = detectLanguageId(read.path);
+            loadedTabs.push({
+              path: read.path,
+              name: basename(read.path),
+              relPath: relativePathFrom(project.root_path, read.path),
+              language: lang,
+              content: read.content,
+              savedContent: read.content,
+              version: 1,
+              dirty: false,
+              saving: false,
             });
-          })();
+            void lspDidOpen(
+              read.path,
+              lang,
+              read.content,
+              project.root_path,
+            ).catch(() => {});
+          } catch {
+            // Skip deleted or unreadable files during restore.
+          }
         }
-      }
-      const list = await listTerminals(project.id);
-      if (selectionVersionRef.current !== version) {
-        return;
-      }
-      setTerminals(list);
-
-      const preferred =
-        (project.active_terminal_id &&
-          list.find((t) => t.id === project.active_terminal_id)?.id) ??
-        list[0]?.id ??
-        null;
-      await activateTerminal(project.id, preferred, 0);
+        if (loadedTabs.length === 0) {
+          return;
+        }
+        updateProjectEditor(project.id, (state) => {
+          const existingPaths = new Set(state.tabs.map((t) => t.path));
+          const merged = [
+            ...loadedTabs.filter((t) => !existingPaths.has(t.path)),
+            ...state.tabs,
+          ];
+          const preferredActive =
+            state.activePath ??
+            (saved.activePath &&
+            merged.some((t) => t.path === saved.activePath)
+              ? saved.activePath
+              : merged[0].path);
+          return { tabs: merged, activePath: preferredActive };
+        });
+      })();
     },
-    [activateTerminal, updateProjectEditor],
+    [updateProjectEditor],
   );
 
-  // Subscribe once to Tauri snapshot events and keep metadata aligned with the active terminal.
-  useTauriSubscription(
-    listenTerminalSnapshots,
-    (next) => {
-      if (next.terminal_id !== activeTerminalIdRef.current) {
-        return;
+  const loadProject = useCallback(
+    async (project: ProjectInfo | null) => {
+      if (project) {
+        restoreProjectEditorTabs(project);
       }
-      setSnapshot(next);
-      setTerminals((prev) =>
-        prev.map((term) =>
-          term.id === next.terminal_id
-            ? {
-                ...term,
-                title: next.title,
-                cwd: next.cwd,
-                cols: next.cols,
-                rows: next.rows,
-                alive: next.alive,
-                exit_code: next.exit_code,
-              }
-            : term,
-        ),
-      );
+      await getTerminalController().activateProject(project);
     },
-    () => {
-      void subscribeTerminal(null, 0).catch(() => {});
-    },
+    [getTerminalController, restoreProjectEditorTabs],
   );
+
+  // Subscribe once to Tauri snapshot events before allowing any `subscribeTerminal` IPC call.
+  useEffect(() => {
+    const controller = getTerminalController();
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+    let markReady!: () => void;
+    const readyPromise = new Promise<void>((resolve) => {
+      markReady = resolve;
+    });
+    controller.setSnapshotListenerReady(readyPromise);
+
+    void listenTerminalSnapshots((next) => {
+      if (!disposed) {
+        controller.receiveSnapshot(next);
+      }
+    })
+      .then((fn) => {
+        if (disposed) {
+          fn();
+        } else {
+          unlisten = fn;
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        markReady();
+      });
+
+    return () => {
+      disposed = true;
+      markReady();
+      unlisten?.();
+      controller.disconnect();
+    };
+  }, [getTerminalController]);
 
   // Initial bootstrap: ensure daemon is running, load declarative plugins/theme, restore shells.
-  const bootstrap = useCallback(async () => {
-    setBusy(true);
-    setError(null);
-    try {
-      const [, loadedPlugins, settings] = await Promise.all([
-        ensureServer(),
-        listPlugins(),
-        getEditorSettings(),
-      ]);
-      setPlugins(loadedPlugins);
-
-      const themeId = settings.theme ?? null;
-      setSelectedThemeId(themeId);
-      setWordWrap(Boolean(settings.wordWrap));
-      setLspDiagnosticsEnabled(Boolean(settings.lspDiagnostics));
-      const matchedTheme =
-        (themeId && loadedPlugins.themes.find((t) => t.id === themeId)) || null;
-      applyThemePlugin(matchedTheme);
-
-      const nextProjects = await listProjects();
-      setProjects(nextProjects);
-      const first = nextProjects[0] ?? null;
-      await loadProjectTerminals(first);
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setBusy(false);
-    }
-  }, [loadProjectTerminals]);
-
   useEffect(() => {
-    void bootstrap();
-  }, [bootstrap]);
+    let cancelled = false;
+    const controller = getTerminalController();
+
+    const run = async () => {
+      setBusy(true);
+      setError(null);
+      try {
+        const [, loadedPlugins, settings] = await Promise.all([
+          ensureServer(),
+          listPlugins(),
+          getEditorSettings(),
+        ]);
+        if (cancelled) {
+          return;
+        }
+        setPlugins(loadedPlugins);
+
+        const themeId = settings.theme ?? null;
+        setSelectedThemeId(themeId);
+        setWordWrap(Boolean(settings.wordWrap));
+        setLspDiagnosticsEnabled(Boolean(settings.lspDiagnostics));
+        const matchedTheme =
+          (themeId && loadedPlugins.themes.find((t) => t.id === themeId)) ||
+          null;
+        applyThemePlugin(matchedTheme);
+
+        const nextProjects = await listProjects();
+        if (cancelled) {
+          return;
+        }
+        setProjects(nextProjects);
+        controller.seedProjects(nextProjects);
+        const first = nextProjects[0] ?? null;
+        await loadProject(first);
+      } catch (err) {
+        if (!cancelled) {
+          setError(errorMessage(err));
+        }
+      } finally {
+        if (!cancelled) {
+          setBusy(false);
+        }
+      }
+    };
+
+    void run();
+    return () => {
+      cancelled = true;
+    };
+  }, [getTerminalController, loadProject]);
 
   const handleOpenFile = useCallback(
     async (
@@ -1432,31 +1481,18 @@ export function App() {
       setError(null);
       try {
         const opened = await openProject(rawPath);
-        let nextTerminals = await listTerminals(opened.id);
-        let targetId =
-          (opened.active_terminal_id &&
-            nextTerminals.find((t) => t.id === opened.active_terminal_id)?.id) ??
-          nextTerminals[0]?.id ??
-          null;
-
-        if (nextTerminals.length === 0) {
-          const created = await createTerminal(opened.id, 80, 24);
-          nextTerminals = [created];
-          targetId = created.id;
-        }
-
-        await refreshProjects();
-        setActiveProjectId(opened.id);
-        activeProjectIdRef.current = opened.id;
-        setTerminals(nextTerminals);
-        await activateTerminal(opened.id, targetId, 0);
+        const nextProjects = await refreshProjects();
+        getTerminalController().seedProjects(nextProjects);
+        const target =
+          nextProjects.find((item) => item.id === opened.id) ?? opened;
+        await loadProject(target);
       } catch (err) {
         setError(errorMessage(err));
       } finally {
         setBusy(false);
       }
     },
-    [activateTerminal, refreshProjects],
+    [getTerminalController, loadProject, refreshProjects],
   );
 
   const handleOpenPicker = useCallback(async () => {
@@ -1472,19 +1508,22 @@ export function App() {
 
   const handleSelectProject = useCallback(
     async (projectId: string) => {
-      const project = projects.find((item) => item.id === projectId);
+      if (projectId === activeProjectIdRef.current) {
+        return;
+      }
+      const project = projectsRef.current.find((item) => item.id === projectId);
       if (!project) {
         return;
       }
       setError(null);
       setLspPanel(null);
       try {
-        await loadProjectTerminals(project);
+        await loadProject(project);
       } catch (err) {
         setError(errorMessage(err));
       }
     },
-    [loadProjectTerminals, projects],
+    [loadProject],
   );
 
   const handleCloseProject = useCallback(
@@ -1506,7 +1545,9 @@ export function App() {
       setBusy(true);
       setError(null);
       try {
+        const wasActive = projectId === activeProjectIdRef.current;
         await closeProject(projectId, true);
+        getTerminalController().onProjectClosed(projectId);
         for (const tab of closingTabs) {
           void lspDidClose(tab.path).catch(() => {});
         }
@@ -1518,12 +1559,13 @@ export function App() {
         delete jumpHistoryRef.current[projectId];
         delete closedTabsRef.current[projectId];
         restoredProjectsRef.current.delete(projectId);
-        if (projectId === activeProjectId) {
+        if (wasActive) {
           setLspPanel(null);
         }
         const nextProjects = await refreshProjects();
-        if (projectId === activeProjectId) {
-          await loadProjectTerminals(nextProjects[0] ?? null);
+        getTerminalController().seedProjects(nextProjects);
+        if (wasActive) {
+          await loadProject(nextProjects[0] ?? null);
         }
       } catch (err) {
         setError(errorMessage(err));
@@ -1531,7 +1573,7 @@ export function App() {
         setBusy(false);
       }
     },
-    [activeProjectId, loadProjectTerminals, refreshProjects],
+    [getTerminalController, loadProject, refreshProjects],
   );
 
   const handleCreateTerminal = useCallback(async () => {
@@ -1539,62 +1581,59 @@ export function App() {
     if (!projectId) {
       return;
     }
+    const project =
+      projectsRef.current.find((item) => item.id === projectId) ?? null;
     setError(null);
     try {
-      const created = await createTerminal(projectId, 80, 24);
-      setTerminals((prev) => [...prev, created]);
-      await activateTerminal(projectId, created.id, 0);
-      dispatchGlobalCommand("focus-terminal");
+      const created =
+        await getTerminalController().createTerminalForActiveProject(
+          project?.root_path,
+        );
+      if (created && activeProjectIdRef.current === projectId) {
+        dispatchGlobalCommand("focus-terminal");
+      }
       await refreshProjects();
     } catch (err) {
       setError(errorMessage(err));
     }
-  }, [activateTerminal, refreshProjects]);
+  }, [getTerminalController, refreshProjects]);
 
   const handleKillTerminal = useCallback(
     async (terminalId: string) => {
-      if (!activeProjectId) {
-        return;
-      }
       setError(null);
       try {
-        await killTerminal(terminalId);
-        const remaining = await listTerminals(activeProjectId);
-        setTerminals(remaining);
-        if (activeTerminalId === terminalId) {
-          await activateTerminal(activeProjectId, remaining[0]?.id ?? null, 0);
-        }
+        await getTerminalController().killTerminal(terminalId);
         await refreshProjects();
       } catch (err) {
         setError(errorMessage(err));
       }
     },
-    [activeProjectId, activeTerminalId, activateTerminal, refreshProjects],
+    [getTerminalController, refreshProjects],
   );
 
   const handleSelectTerminal = useCallback(
     (terminalId: string) => {
-      if (!activeProjectId) {
-        return;
-      }
-      void activateTerminal(activeProjectId, terminalId, 0).catch((err) => {
-        setError(errorMessage(err));
-      });
+      void getTerminalController()
+        .selectTerminal(terminalId)
+        .catch((err) => {
+          setError(errorMessage(err));
+        });
     },
-    [activeProjectId, activateTerminal],
+    [getTerminalController],
   );
 
   const handleTerminalInput = useCallback(
     (data: string) => {
-      if (!activeTerminalId || !data) {
+      const terminalId = getTerminalController().getState().activeTerminalId;
+      if (!terminalId || !data) {
         return;
       }
       const queue = inputQueueRef.current;
       const last = queue.pending[queue.pending.length - 1];
-      if (last && last.terminalId === activeTerminalId) {
+      if (last && last.terminalId === terminalId) {
         last.data += data;
       } else {
-        queue.pending.push({ terminalId: activeTerminalId, data });
+        queue.pending.push({ terminalId, data });
       }
       if (queue.inFlight) {
         return;
@@ -1619,42 +1658,41 @@ export function App() {
 
       void drain();
     },
-    [activeTerminalId],
+    [getTerminalController],
   );
 
   const handleTerminalResize = useCallback(
     (cols: number, rows: number) => {
-      if (!activeTerminalId) {
+      const controller = getTerminalController();
+      controller.setDefaultSize({ cols, rows });
+      const terminalId = controller.getState().activeTerminalId;
+      if (!terminalId) {
         return;
       }
-      void resizeTerminal(activeTerminalId, cols, rows).catch(() => {});
+      void resizeTerminal(terminalId, cols, rows).catch(() => {});
     },
-    [activeTerminalId],
+    [getTerminalController],
   );
 
   const handleScrollChange = useCallback(
     (offset: number) => {
-      setScrollOffset(offset);
-      if (!activeTerminalId) {
-        return;
-      }
-      void subscribeTerminal(activeTerminalId, offset).catch(() => {});
+      getTerminalController().setScrollOffset(offset);
     },
-    [activeTerminalId],
+    [getTerminalController],
   );
 
   const handleClearTerminal = useCallback(() => {
-    if (!activeTerminalId) {
+    const controller = getTerminalController();
+    const id = controller.getState().activeTerminalId;
+    if (!id) {
       return;
     }
-    const id = activeTerminalId;
-    setScrollOffset(0);
-    void subscribeTerminal(id, 0).catch(() => {});
+    controller.setScrollOffset(0);
     void clearTerminal(id).catch(() => {
       // Fallback for an older running bare-server without Request::ClearTerminal.
       handleTerminalInput("\x0c");
     });
-  }, [activeTerminalId, handleTerminalInput]);
+  }, [getTerminalController, handleTerminalInput]);
 
   const activeProject =
     projects.find((project) => project.id === activeProjectId) ?? null;
@@ -2038,6 +2076,7 @@ export function App() {
                 activeTerminalId={activeTerminalId}
                 snapshot={snapshot}
                 scrollOffset={scrollOffset}
+                loading={terminalsLoading}
                 fontSize={fontSize}
                 onSelectTerminal={handleSelectTerminal}
                 onCreateTerminal={() => void handleCreateTerminal()}

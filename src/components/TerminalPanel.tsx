@@ -19,6 +19,7 @@ interface TerminalPanelProps {
   activeTerminalId: string | null;
   snapshot: TerminalSnapshot | null;
   scrollOffset: number;
+  loading?: boolean;
   fontSize?: number;
   onSelectTerminal: (terminalId: string) => void;
   onCreateTerminal: () => void;
@@ -41,6 +42,7 @@ export function TerminalPanel({
   activeTerminalId,
   snapshot,
   scrollOffset,
+  loading = false,
   fontSize,
   onSelectTerminal,
   onCreateTerminal,
@@ -113,9 +115,13 @@ export function TerminalPanel({
   }, []);
 
   const activeMeta = terminals.find((t) => t.id === activeTerminalId) ?? null;
-  const alive = snapshot?.alive ?? activeMeta?.alive ?? false;
-  const exitCode = snapshot?.exit_code ?? activeMeta?.exit_code ?? null;
-  const cwd = snapshot?.cwd || activeMeta?.cwd || "";
+  const activeSnapshot =
+    snapshot && activeTerminalId && snapshot.terminal_id === activeTerminalId
+      ? snapshot
+      : null;
+  const alive = activeSnapshot?.alive ?? activeMeta?.alive ?? false;
+  const exitCode = activeSnapshot?.exit_code ?? activeMeta?.exit_code ?? null;
+  const cwd = activeSnapshot?.cwd || activeMeta?.cwd || "";
   const modSymbol = isMacPlatform() ? "⌘" : "Ctrl+";
 
   return (
@@ -229,14 +235,18 @@ export function TerminalPanel({
           <code>bare-server</code>.
         </div>
       ) : terminals.length === 0 ? (
-        <div className="terminal-empty">
-          No active terminals in <strong>{projectName}</strong>. Click{" "}
-          <strong>+ New</strong> to spawn one.
-        </div>
+        loading ? (
+          <div className="terminal-empty">Starting shell…</div>
+        ) : (
+          <div className="terminal-empty">
+            No active terminals in <strong>{projectName}</strong>. Click{" "}
+            <strong>+ New</strong> to spawn one.
+          </div>
+        )
       ) : (
         <TerminalView
           terminalId={activeTerminalId}
-          snapshot={snapshot}
+          snapshot={activeSnapshot}
           scrollOffset={scrollOffset}
           fontSize={fontSize}
           disabled={!activeTerminalId}

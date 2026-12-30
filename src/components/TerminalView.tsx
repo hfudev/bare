@@ -362,7 +362,11 @@ export function TerminalView({
 
   const isMac = isMacPlatform();
   const palette = isDark ? DARK_PALETTE : LIGHT_PALETTE;
-  const lines = snapshot?.lines ?? [];
+  const activeSnapshot =
+    snapshot && terminalId && snapshot.terminal_id === terminalId
+      ? snapshot
+      : null;
+  const lines = activeSnapshot?.lines ?? [];
 
   const focusInput = useCallback(() => {
     if (!disabled) {
@@ -453,10 +457,11 @@ export function TerminalView({
     };
   }, []);
 
-  // Reset the resize dedupe cache when switching terminals.
+  // Reset the resize dedupe cache and wheel accumulator when switching terminals.
   useEffect(() => {
     lastReportedSizeRef.current = null;
-  }, [snapshot?.terminal_id]);
+    wheelRemainderRef.current = 0;
+  }, [terminalId]);
 
   // Observe container size and measure cell width/height from the DOM probe.
   useEffect(() => {
@@ -477,7 +482,7 @@ export function TerminalView({
           : { cellWidth, cellHeight },
       );
 
-      if (disabled) {
+      if (disabled || !terminalId) {
         return;
       }
       const rect = container.getBoundingClientRect();
@@ -511,7 +516,7 @@ export function TerminalView({
         window.clearTimeout(resizeTimerRef.current);
       }
     };
-  }, [disabled, fontRevision, fontSize, onResize, snapshot?.terminal_id]);
+  }, [disabled, fontRevision, fontSize, onResize, terminalId]);
 
   const sendAndSnapToBottom = useCallback(
     (data: string) => {
@@ -528,18 +533,18 @@ export function TerminalView({
 
   const scrollBy = useCallback(
     (delta: number) => {
-      if (!snapshot || snapshot.scrollback_len === 0) {
+      if (!activeSnapshot || activeSnapshot.scrollback_len === 0) {
         return;
       }
       const next = Math.max(
         0,
-        Math.min(snapshot.scrollback_len, scrollOffset + delta),
+        Math.min(activeSnapshot.scrollback_len, scrollOffset + delta),
       );
       if (next !== scrollOffset) {
         onScrollChange(next);
       }
     },
-    [onScrollChange, scrollOffset, snapshot],
+    [activeSnapshot, onScrollChange, scrollOffset],
   );
 
   const handleMouseUp = (event: MouseEvent<HTMLDivElement>) => {
@@ -553,13 +558,13 @@ export function TerminalView({
       !event.shiftKey &&
       event.button === 0 &&
       !hasActiveSelectionWithin(screenRef.current) &&
-      snapshot &&
+      activeSnapshot &&
       screenRef.current
     ) {
       const rect = screenRef.current.getBoundingClientRect();
       const row = Math.floor((event.clientY - rect.top - PADDING_Y) / metrics.cellHeight);
       const col = Math.floor((event.clientX - rect.left - PADDING_X) / metrics.cellWidth);
-      const line = snapshot.lines[row];
+      const line = activeSnapshot.lines[row];
       if (line) {
         const token = extractTokenAtCol(reconstructLineText(line), col);
         if (token) {
@@ -571,7 +576,12 @@ export function TerminalView({
           const parsed = parseFileLinkToken(token);
           if (parsed && onOpenFileLink) {
             event.preventDefault();
-            onOpenFileLink(parsed.rawPath, parsed.line, parsed.col, snapshot.cwd || "");
+            onOpenFileLink(
+              parsed.rawPath,
+              parsed.line,
+              parsed.col,
+              activeSnapshot.cwd || "",
+            );
             return;
           }
         }
@@ -636,21 +646,24 @@ export function TerminalView({
                 clearSelectionWithin(screenRef.current);
                 focusInput();
                 sendAndSnapToBottom(
-                  formatPastePayload(text, Boolean(snapshot?.bracketed_paste)),
+                  formatPastePayload(
+                    text,
+                    Boolean(activeSnapshot?.bracketed_paste),
+                  ),
                 );
               })
               .catch(() => {});
           }
           return;
         case "scroll": {
-          if (!snapshot || snapshot.scrollback_len === 0) {
+          if (!activeSnapshot || activeSnapshot.scrollback_len === 0) {
             return;
           }
           event.preventDefault();
-          const page = Math.max(1, snapshot.rows - 1);
+          const page = Math.max(1, activeSnapshot.rows - 1);
           switch (action.direction) {
             case "top":
-              onScrollChange(snapshot.scrollback_len);
+              onScrollChange(activeSnapshot.scrollback_len);
               break;
             case "bottom":
               onScrollChange(0);
@@ -675,7 +688,7 @@ export function TerminalView({
 
     const encoded = encodeTerminalKeyEvent(event, {
       isMac,
-      applicationCursor: Boolean(snapshot?.application_cursor),
+      applicationCursor: Boolean(activeSnapshot?.application_cursor),
     });
     if (encoded === null) {
       return;
@@ -718,13 +731,13 @@ export function TerminalView({
       event.preventDefault();
       clearSelectionWithin(screenRef.current);
       sendAndSnapToBottom(
-        formatPastePayload(text, Boolean(snapshot?.bracketed_paste)),
+        formatPastePayload(text, Boolean(activeSnapshot?.bracketed_paste)),
       );
     }
   };
 
   const handleWheel = (event: WheelEvent<HTMLDivElement>) => {
-    if (!snapshot || snapshot.scrollback_len === 0) {
+    if (!activeSnapshot || activeSnapshot.scrollback_len === 0) {
       return;
     }
     event.preventDefault();
@@ -750,25 +763,30 @@ export function TerminalView({
 
   const cursorStyle = useMemo<CSSProperties | null>(() => {
     if (
-      !snapshot ||
-      !snapshot.cursor_visible ||
+      !activeSnapshot ||
+      !activeSnapshot.cursor_visible ||
       scrollOffset !== 0 ||
-      !snapshot.alive
+      !activeSnapshot.alive
     ) {
       return null;
     }
     return {
-      transform: `translate(${PADDING_X + snapshot.cursor_col * metrics.cellWidth}px, ${PADDING_Y + snapshot.cursor_row * metrics.cellHeight + 1}px)`,
+      transform: `translate(${PADDING_X + activeSnapshot.cursor_col * metrics.cellWidth}px, ${PADDING_Y + activeSnapshot.cursor_row * metrics.cellHeight + 1}px)`,
       width: `${Math.ceil(metrics.cellWidth)}px`,
       height: `${Math.max(1, metrics.cellHeight - 2)}px`,
     };
-  }, [metrics.cellHeight, metrics.cellWidth, scrollOffset, snapshot]);
+  }, [activeSnapshot, metrics.cellHeight, metrics.cellWidth, scrollOffset]);
 
   const inputSinkStyle = useMemo<CSSProperties>(
     () => ({
-      transform: `translate(${Math.round(PADDING_X + (snapshot?.cursor_col ?? 0) * metrics.cellWidth)}px, ${Math.round(PADDING_Y + (snapshot?.cursor_row ?? 0) * metrics.cellHeight)}px)`,
+      transform: `translate(${Math.round(PADDING_X + (activeSnapshot?.cursor_col ?? 0) * metrics.cellWidth)}px, ${Math.round(PADDING_Y + (activeSnapshot?.cursor_row ?? 0) * metrics.cellHeight)}px)`,
     }),
-    [metrics.cellHeight, metrics.cellWidth, snapshot?.cursor_col, snapshot?.cursor_row],
+    [
+      activeSnapshot?.cursor_col,
+      activeSnapshot?.cursor_row,
+      metrics.cellHeight,
+      metrics.cellWidth,
+    ],
   );
 
   return (
