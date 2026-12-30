@@ -293,6 +293,8 @@ fn sanitizes_locale_and_term_program_env_in_pty() {
     let endpoint = Endpoint::from_path(&socket_path).expect("short temp socket endpoint");
     let mut child = Command::new(env!("CARGO_BIN_EXE_bare-server"))
         .env(SOCKET_ENV_VAR, &socket_path)
+        .env("SHELL", "/bin/sh")
+        .env_remove("ENV")
         .env("LANG", "")
         .env("LC_CTYPE", "UTF-8")
         .env("TERM_PROGRAM", "other-term")
