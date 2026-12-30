@@ -1,3 +1,20 @@
+## v0.2.0 (2026-12-30)
+
+### Feat
+
+- **plugins,cli**: install default language plugins and add doctor binary installer
+- **search**: add regex and file-filter support to project search
+- **lsp**: add opt-in LSP diagnostics underlines via lspDiagnostics setting
+- **editor,terminal**: add quick-open :line jump, terminal Mod+W close, and Mod+Click links
+- **tabs,ui**: add sidebar toggle, tab cycling, reopen tab, tab menu, unsaved guard, and restore
+- **editor**: add word wrap toggle, code folding, font zoom, and cursor status
+- **workspace**: add file tree create, rename, delete, copy path, and keyboard navigation
+- **workspace**: show gitignored files dimmed in tree and surface .env in quick open
+- **lsp,editor**: add implementation/references, jump history, and editor context menu
+- **plugins**: add YAML, TOML, Shell, and JSON LSPs to built-in catalog
+- **editor**: improve YAML/theme highlighting and add legacy language modes
+- **ui,terminal**: add resizable panes, terminal toggle, Mod+T, and Mod+Up/Down project switching
+
 ## v0.1.1 (2026-12-30)
 
 ## v0.1.0 (2026-12-30)
