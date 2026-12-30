@@ -1212,28 +1212,41 @@
     background-color: var(--border-color);
   }
 
-  dialog.quick-open-dialog {
+  dialog.quick-open-dialog,
+  dialog.plugins-dialog {
     padding: 0;
     border: 1px solid var(--border-color);
     border-radius: 8px;
     background-color: var(--bg-pane);
     color: var(--fg-primary);
-    inline-size: min(560px, calc(100vw - 32px));
-    max-block-size: min(460px, calc(100vh - 64px));
-    margin: 10vh auto auto;
     box-shadow: 0 18px 48px rgba(0, 0, 0, 0.28);
   }
 
-  dialog.quick-open-dialog[open] {
+  dialog.quick-open-dialog {
+    inline-size: min(560px, calc(100vw - 32px));
+    max-block-size: min(460px, calc(100vh - 64px));
+    margin: 10vh auto auto;
+  }
+
+  dialog.plugins-dialog {
+    inline-size: min(580px, calc(100vw - 32px));
+    max-block-size: min(540px, calc(100vh - 64px));
+    margin: 9vh auto auto;
+  }
+
+  dialog.quick-open-dialog[open],
+  dialog.plugins-dialog[open] {
     display: flex;
     flex-direction: column;
   }
 
-  dialog.quick-open-dialog:modal {
+  dialog.quick-open-dialog:modal,
+  dialog.plugins-dialog:modal {
     overscroll-behavior: contain;
   }
 
-  dialog.quick-open-dialog::backdrop {
+  dialog.quick-open-dialog::backdrop,
+  dialog.plugins-dialog::backdrop {
     background-color: rgba(0, 0, 0, 0.32);
     overflow: hidden;
     overscroll-behavior: contain;
@@ -1317,27 +1330,6 @@
     text-align: center;
     color: var(--fg-muted);
     font-size: 12px;
-  }
-
-  dialog.plugins-dialog {
-    padding: 0;
-    border: 1px solid var(--border-color);
-    border-radius: 8px;
-    background-color: var(--bg-pane);
-    color: var(--fg-primary);
-    inline-size: min(580px, calc(100vw - 32px));
-    max-block-size: min(540px, calc(100vh - 64px));
-    margin: 9vh auto auto;
-    box-shadow: 0 18px 48px rgba(0, 0, 0, 0.28);
-  }
-
-  dialog.plugins-dialog[open] {
-    display: flex;
-    flex-direction: column;
-  }
-
-  dialog.plugins-dialog::backdrop {
-    background-color: rgba(0, 0, 0, 0.32);
   }
 
   .plugins-head {

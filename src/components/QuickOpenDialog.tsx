@@ -1,6 +1,7 @@
 import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
 
 import { basename, listProjectFiles, type ProjectFile } from "../lib/bareApi";
+import { useDialogModal } from "../lib/hooks";
 
 interface QuickOpenDialogProps {
   open: boolean;
@@ -93,56 +94,11 @@ export function QuickOpenDialog({
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [loading, setLoading] = useState(false);
 
-  // Sync the native <dialog> top-layer modal state with the React prop.
-  useEffect(() => {
-    const dialog = dialogRef.current;
-    if (!dialog) {
-      return;
-    }
-    if (open) {
-      setQuery("");
-      setSelectedIndex(0);
-      if (!dialog.open) {
-        dialog.showModal();
-      }
-      inputRef.current?.focus();
-    } else if (dialog.open) {
-      dialog.close();
-    }
-  }, [open]);
-
-  // Safari/WKWebView fallback for `closedby="any"` light-dismiss.
-  useEffect(() => {
-    const dialog = dialogRef.current;
-    if (!dialog || "closedBy" in HTMLDialogElement.prototype) {
-      return;
-    }
-    const isOutside = (event: PointerEvent) => {
-      const rect = dialog.getBoundingClientRect();
-      return (
-        event.clientX < rect.left ||
-        event.clientX > rect.right ||
-        event.clientY < rect.top ||
-        event.clientY > rect.bottom
-      );
-    };
-    let pressedOutside = false;
-    const onDown = (event: PointerEvent) => {
-      pressedOutside = isOutside(event);
-    };
-    const onUp = (event: PointerEvent) => {
-      if (pressedOutside && isOutside(event)) {
-        dialog.close();
-      }
-      pressedOutside = false;
-    };
-    dialog.addEventListener("pointerdown", onDown);
-    dialog.addEventListener("pointerup", onUp);
-    return () => {
-      dialog.removeEventListener("pointerdown", onDown);
-      dialog.removeEventListener("pointerup", onUp);
-    };
-  }, []);
+  useDialogModal(dialogRef, open, () => {
+    setQuery("");
+    setSelectedIndex(0);
+    inputRef.current?.focus();
+  });
 
   // Load `.gitignore`-aware project file index each time the palette opens.
   useEffect(() => {

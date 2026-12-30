@@ -720,16 +720,17 @@ fn ensure_server_inner(
     endpoint: &Endpoint,
     explicit_binary: Option<&Path>,
 ) -> Result<EnsureServerResult, ClientError> {
-    let resolved_target = match explicit_binary {
-        Some(path) => Some(expected_server_for_binary(path)?),
-        None => find_server_binary()
-            .ok()
-            .and_then(|path| expected_server_for_binary(&path).ok()),
+    let (target_bin, find_err) = match explicit_binary {
+        Some(path) => (Some(expected_server_for_binary(path)?), None),
+        None => match find_server_binary() {
+            Ok(path) => (expected_server_for_binary(&path).ok(), None),
+            Err(err) => (None, Some(err)),
+        },
     };
 
     // Fast path without taking the cross-process lock.
     if let Ok(live) = status(endpoint) {
-        let needs_restart = resolved_target
+        let needs_restart = target_bin
             .as_ref()
             .is_some_and(|(_, expected)| should_restart_server(&live, expected));
         if !needs_restart {
@@ -741,22 +742,6 @@ fn ensure_server_inner(
     }
 
     let _lock = acquire_server_lock(endpoint);
-    let target_bin = match explicit_binary {
-        Some(path) => Some(expected_server_for_binary(path)?),
-        None => match find_server_binary() {
-            Ok(path) => Some(expected_server_for_binary(&path)?),
-            Err(err) => {
-                if let Ok(live) = status(endpoint) {
-                    return Ok(EnsureServerResult {
-                        status: live,
-                        action: ServerAction::Reused,
-                    });
-                }
-                return Err(err);
-            }
-        },
-    };
-
     if let Ok(live) = status(endpoint) {
         let Some((binary_path, expected)) = target_bin else {
             return Ok(EnsureServerResult {
@@ -783,9 +768,14 @@ fn ensure_server_inner(
         });
     }
 
-    let (binary_path, _) = target_bin.ok_or_else(|| ClientError::ServerBinaryNotFound {
-        searched: "sibling, PATH".into(),
-    })?;
+    let (binary_path, _) = match target_bin {
+        Some(target) => target,
+        None => {
+            return Err(find_err.unwrap_or_else(|| ClientError::ServerBinaryNotFound {
+                searched: "sibling, PATH".into(),
+            }));
+        }
+    };
     cleanup_dead_unix_socket(endpoint);
     let started = spawn_and_wait(endpoint, &binary_path)?;
     Ok(EnsureServerResult {

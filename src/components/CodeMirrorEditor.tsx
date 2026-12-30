@@ -53,6 +53,7 @@ import {
   type LspLocation,
   type ThemePlugin,
 } from "../lib/bareApi";
+import { copyToClipboard, useDarkScheme, useDismissMenu } from "../lib/hooks";
 import { COMMAND_EVENT, type PaneCommand } from "../lib/keymaps";
 import { languageExtensionFor } from "../lib/languages";
 import { buildThemeHighlightStyle } from "../lib/themes";
@@ -476,17 +477,8 @@ export function CodeMirrorEditor({
     return range ? view.state.doc.sliceString(range.from, range.to) : "symbol";
   };
 
-  const [isDark, setIsDark] = useState(() =>
-    window.matchMedia("(prefers-color-scheme: dark)").matches,
-  );
+  const isDark = useDarkScheme();
   const isMac = isMacPlatform();
-
-  useEffect(() => {
-    const media = window.matchMedia("(prefers-color-scheme: dark)");
-    const listener = (event: MediaQueryListEvent) => setIsDark(event.matches);
-    media.addEventListener("change", listener);
-    return () => media.removeEventListener("change", listener);
-  }, []);
 
   const handleResolvedLocations = (
     title: string,
@@ -508,14 +500,25 @@ export function CodeMirrorEditor({
     onShowLocationsRef.current(title, symbol, locations, emptyNotice);
   };
 
-  const triggerGotoDefinition = (
+  const runLocationQuery = (
     view: EditorView,
     pos: number,
+    query: (
+      path: string,
+      language: string,
+      content: string,
+      line: number,
+      col: number,
+      projectRoot: string | null,
+    ) => Promise<LspLocation[]>,
+    title: string,
+    emptyNotice: string,
+    errorLabel: string,
     silentEmpty = false,
   ) => {
     const { line, col } = posToLsp(view, pos);
     const symbol = wordTextAt(view, pos);
-    void lspGotoDefinition(
+    void query(
       filePathRef.current,
       languageRef.current,
       view.state.doc.toString(),
@@ -524,81 +527,52 @@ export function CodeMirrorEditor({
       projectRootRef.current,
     )
       .then((locations) => {
-        handleResolvedLocations(
-          "Definitions",
-          symbol,
-          locations,
-          "No definition found",
-          silentEmpty,
-        );
+        handleResolvedLocations(title, symbol, locations, emptyNotice, silentEmpty);
       })
       .catch((err) => {
         onShowLocationsRef.current(
-          "Definitions",
+          title,
           symbol,
           [],
-          formatLspError("Definition error", err),
+          formatLspError(errorLabel, err),
         );
       });
   };
 
-  const triggerGotoImplementation = (view: EditorView, pos: number) => {
-    const { line, col } = posToLsp(view, pos);
-    const symbol = wordTextAt(view, pos);
-    void lspGotoImplementation(
-      filePathRef.current,
-      languageRef.current,
-      view.state.doc.toString(),
-      line,
-      col,
-      projectRootRef.current,
-    )
-      .then((locations) => {
-        handleResolvedLocations(
-          "Implementations",
-          symbol,
-          locations,
-          "No implementation found",
-        );
-      })
-      .catch((err) => {
-        onShowLocationsRef.current(
-          "Implementations",
-          symbol,
-          [],
-          formatLspError("Implementation error", err),
-        );
-      });
-  };
+  const triggerGotoDefinition = (
+    view: EditorView,
+    pos: number,
+    silentEmpty = false,
+  ) =>
+    runLocationQuery(
+      view,
+      pos,
+      lspGotoDefinition,
+      "Definitions",
+      "No definition found",
+      "Definition error",
+      silentEmpty,
+    );
 
-  const triggerFindReferences = (view: EditorView, pos: number) => {
-    const { line, col } = posToLsp(view, pos);
-    const symbol = wordTextAt(view, pos);
-    void lspFindReferences(
-      filePathRef.current,
-      languageRef.current,
-      view.state.doc.toString(),
-      line,
-      col,
-      projectRootRef.current,
-    )
-      .then((locations) => {
-        handleResolvedLocations(
-          "References",
-          symbol,
-          locations,
-          "No references found",
-        );
-      })
-      .catch((err) => {
-        onShowLocationsRef.current(
-          "References",
-          symbol,
-          [],
-          formatLspError("References error", err),
-        );
-      });
-  };
+  const triggerGotoImplementation = (view: EditorView, pos: number) =>
+    runLocationQuery(
+      view,
+      pos,
+      lspGotoImplementation,
+      "Implementations",
+      "No implementation found",
+      "Implementation error",
+    );
+
+  const triggerFindReferences = (view: EditorView, pos: number) =>
+    runLocationQuery(
+      view,
+      pos,
+      lspFindReferences,
+      "References",
+      "No references found",
+      "References error",
+    );
 
   const triggerCallHierarchy = (view: EditorView, pos: number) => {
     const { line, col } = posToLsp(view, pos);
@@ -963,9 +937,6 @@ export function CodeMirrorEditor({
         themeCompartmentRef.current.reconfigure(
           editorThemeExtension(isDark, activeTheme),
         ),
-        languageCompartmentRef.current.reconfigure(
-          languageExtensionFor(language, filePath),
-        ),
         wrapCompartmentRef.current.reconfigure(
           wordWrap ? EditorView.lineWrapping : [],
         ),
@@ -1094,40 +1065,7 @@ export function CodeMirrorEditor({
     view.focus();
   }, [jumpTarget, tabId]);
 
-  // Dismiss the right-click context menu on outside click, Escape, scroll, or blur.
-  useEffect(() => {
-    if (!contextMenu) {
-      return;
-    }
-    const close = () => setContextMenu(null);
-    const onPointerDown = (event: PointerEvent) => {
-      if (
-        menuRef.current &&
-        event.target instanceof Node &&
-        menuRef.current.contains(event.target)
-      ) {
-        return;
-      }
-      close();
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopPropagation();
-        close();
-      }
-    };
-    window.addEventListener("pointerdown", onPointerDown, true);
-    window.addEventListener("keydown", onKeyDown, true);
-    window.addEventListener("scroll", close, true);
-    window.addEventListener("blur", close);
-    return () => {
-      window.removeEventListener("pointerdown", onPointerDown, true);
-      window.removeEventListener("keydown", onKeyDown, true);
-      window.removeEventListener("scroll", close, true);
-      window.removeEventListener("blur", close);
-    };
-  }, [contextMenu]);
+  useDismissMenu(Boolean(contextMenu), menuRef, () => setContextMenu(null), true);
 
   const handleCopySelection = () => {
     const view = viewRef.current;
@@ -1138,13 +1076,7 @@ export function CodeMirrorEditor({
     const range = view.state.selection.main;
     const text = view.state.doc.sliceString(range.from, range.to);
     view.focus();
-    if (navigator.clipboard?.writeText) {
-      void navigator.clipboard.writeText(text).catch(() => {
-        document.execCommand("copy");
-      });
-    } else {
-      document.execCommand("copy");
-    }
+    copyToClipboard(text);
   };
 
   const handlePasteClipboard = () => {

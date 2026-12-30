@@ -90,60 +90,7 @@ impl Callbacks for TerminalCallbacks {
 
 /// Extracts and percent-decodes a filesystem path from an OSC 7 `file://host/path` URI.
 pub fn parse_osc7_cwd(uri: &str) -> Option<String> {
-    let rest = uri.strip_prefix("file://")?;
-    let path_start = rest.find('/')?;
-    let raw_path = &rest[path_start..];
-    let decoded = percent_decode(raw_path)?;
-
-    // Strip the leading slash before a Windows drive letter (`/C:/...` -> `C:/...`).
-    #[cfg(windows)]
-    let decoded = if decoded.len() >= 3
-        && decoded.as_bytes()[0] == b'/'
-        && decoded.as_bytes()[1].is_ascii_alphabetic()
-        && decoded.as_bytes()[2] == b':'
-    {
-        decoded[1..].to_string()
-    } else {
-        decoded
-    };
-
-    if decoded.is_empty() {
-        None
-    } else {
-        Some(decoded)
-    }
-}
-
-fn percent_decode(input: &str) -> Option<String> {
-    let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-
-    while i < bytes.len() {
-        if bytes[i] == b'%' {
-            if i + 2 >= bytes.len() {
-                return None;
-            }
-            let hi = hex_digit(bytes[i + 1])?;
-            let lo = hex_digit(bytes[i + 2])?;
-            out.push((hi << 4) | lo);
-            i += 3;
-        } else {
-            out.push(bytes[i]);
-            i += 1;
-        }
-    }
-
-    String::from_utf8(out).ok()
-}
-
-fn hex_digit(byte: u8) -> Option<u8> {
-    match byte {
-        b'0'..=b'9' => Some(byte - b'0'),
-        b'a'..=b'f' => Some(byte - b'a' + 10),
-        b'A'..=b'F' => Some(byte - b'A' + 10),
-        _ => None,
-    }
+    bare_protocol::parse_file_uri(uri).map(|path| path.display().to_string())
 }
 
 fn convert_color(color: Color) -> TerminalColor {

@@ -504,11 +504,7 @@ fn login_shell_path_dirs() -> &'static [PathBuf] {
     })
 }
 
-/// Builds an augmented `PATH` for child LSP, formatter, and installer subprocesses.
-///
-/// Priority order (deduplicated): `prefix_dirs`, managed `<config>/bin`, current `$PATH`,
-/// login-shell `$PATH` (Unix GUI launches only), and existing well-known toolchain directories.
-fn augmented_path_in(config_root: &Path, prefix_dirs: &[PathBuf]) -> OsString {
+fn search_path_dirs(config_root: &Path, prefix_dirs: &[PathBuf]) -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = Vec::new();
     let mut seen: HashSet<PathBuf> = HashSet::new();
     let mut push_unique = |dir: PathBuf| {
@@ -535,8 +531,15 @@ fn augmented_path_in(config_root: &Path, prefix_dirs: &[PathBuf]) -> OsString {
             push_unique(dir);
         }
     }
+    dirs
+}
 
-    env::join_paths(dirs)
+/// Builds an augmented `PATH` for child LSP, formatter, and installer subprocesses.
+///
+/// Priority order (deduplicated): `prefix_dirs`, managed `<config>/bin`, current `$PATH`,
+/// login-shell `$PATH` (Unix GUI launches only), and existing well-known toolchain directories.
+fn augmented_path_in(config_root: &Path, prefix_dirs: &[PathBuf]) -> OsString {
+    env::join_paths(search_path_dirs(config_root, prefix_dirs))
         .unwrap_or_else(|_| env::var_os("PATH").unwrap_or_default())
 }
 
@@ -568,36 +571,10 @@ fn resolve_command_in(config_root: &Path, command: &str) -> Option<PathBuf> {
     }
 
     let name = executable_name(command);
-    let managed = managed_bin_dir_in(config_root).join(&name);
-    if managed.is_file() {
-        return Some(managed);
-    }
-
-    if let Some(path_var) = env::var_os("PATH") {
-        for dir in env::split_paths(&path_var) {
-            let candidate = dir.join(&name);
-            if candidate.is_file() {
-                return Some(candidate);
-            }
-        }
-    }
-
-    #[cfg(unix)]
-    for dir in login_shell_path_dirs() {
-        let candidate = dir.join(&name);
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-    }
-
-    for dir in extra_bin_dirs() {
-        let candidate = dir.join(&name);
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-    }
-
-    None
+    search_path_dirs(config_root, &[])
+        .into_iter()
+        .map(|dir| dir.join(&name))
+        .find(|candidate| candidate.is_file())
 }
 
 pub fn resolve_command(command: &str) -> Option<PathBuf> {
@@ -750,6 +727,25 @@ fn select_doctor_entries(
 
 type BinaryInstallOutcome = (Vec<String>, Option<(&'static str, &'static str)>);
 
+fn ensure_binary(
+    config_root: &Path,
+    cmd: &str,
+    install: impl FnOnce() -> Result<String, String>,
+) -> Result<String, String> {
+    if let Some(found) = resolve_command_in(config_root, cmd) {
+        return Ok(format!("{cmd} already available at {}", found.display()));
+    }
+    install()
+}
+
+fn report_external_binary(config_root: &Path, cmd: &str, missing_hint: &str) -> String {
+    if let Some(found) = resolve_command_in(config_root, cmd) {
+        format!("{cmd} already available at {}", found.display())
+    } else {
+        format!("{cmd} not found ({missing_hint})")
+    }
+}
+
 fn install_language_binaries(
     config_root: &Path,
     bin_dir: &Path,
@@ -760,31 +756,24 @@ fn install_language_binaries(
 
     match id {
         "go" => {
-            if let Some(found) = resolve_command_in(config_root, "gopls") {
-                messages.push(format!("gopls already available at {}", found.display()));
-            } else {
-                messages.push(install_gopls(config_root, bin_dir)?);
-            }
-            if let Some(found) = resolve_command_in(config_root, "gofmt") {
-                messages.push(format!("gofmt already available at {}", found.display()));
-            } else {
-                messages.push("gofmt not found (install Go toolchain)".into());
-            }
+            messages.push(ensure_binary(config_root, "gopls", || {
+                install_gopls(config_root, bin_dir)
+            })?);
+            messages.push(report_external_binary(
+                config_root,
+                "gofmt",
+                "install Go toolchain",
+            ));
         }
         "rust" => {
-            if let Some(found) = resolve_command_in(config_root, "rust-analyzer") {
-                messages.push(format!(
-                    "rust-analyzer already available at {}",
-                    found.display()
-                ));
-            } else {
-                messages.push(install_rust_analyzer(config_root, bin_dir)?);
-            }
-            if let Some(found) = resolve_command_in(config_root, "rustfmt") {
-                messages.push(format!("rustfmt already available at {}", found.display()));
-            } else {
-                messages.push("rustfmt not found (run: rustup component add rustfmt)".into());
-            }
+            messages.push(ensure_binary(config_root, "rust-analyzer", || {
+                install_rust_analyzer(config_root, bin_dir)
+            })?);
+            messages.push(report_external_binary(
+                config_root,
+                "rustfmt",
+                "run: rustup component add rustfmt",
+            ));
         }
         "python" => {
             let (chosen_cmd, msg) = install_python_lsp(config_root, bin_dir)?;
@@ -792,82 +781,66 @@ fn install_language_binaries(
             if chosen_cmd != "basedpyright-langserver" {
                 replacement = Some(("basedpyright-langserver", chosen_cmd));
             }
-            if let Some(found) = resolve_command_in(config_root, "ruff") {
-                messages.push(format!("ruff already available at {}", found.display()));
-            } else {
-                messages.push(install_ruff(config_root, bin_dir)?);
-            }
+            messages.push(ensure_binary(config_root, "ruff", || {
+                install_ruff(config_root, bin_dir)
+            })?);
         }
         "typescript" => {
-            if let Some(found) = resolve_command_in(config_root, "typescript-language-server") {
-                messages.push(format!(
-                    "typescript-language-server already available at {}",
-                    found.display()
-                ));
-            } else {
-                messages.push(install_npm_tool(
-                    config_root,
-                    bin_dir,
-                    "typescript",
-                    &["typescript", "typescript-language-server"],
-                    "typescript-language-server",
-                )?);
-            }
+            messages.push(ensure_binary(
+                config_root,
+                "typescript-language-server",
+                || {
+                    install_npm_tool(
+                        config_root,
+                        bin_dir,
+                        "typescript",
+                        &["typescript", "typescript-language-server"],
+                        "typescript-language-server",
+                    )
+                },
+            )?);
         }
         "yaml" => {
-            if let Some(found) = resolve_command_in(config_root, "yaml-language-server") {
-                messages.push(format!(
-                    "yaml-language-server already available at {}",
-                    found.display()
-                ));
-            } else {
-                messages.push(install_npm_tool(
+            messages.push(ensure_binary(config_root, "yaml-language-server", || {
+                install_npm_tool(
                     config_root,
                     bin_dir,
                     "yaml",
                     &["yaml-language-server"],
                     "yaml-language-server",
-                )?);
-            }
+                )
+            })?);
         }
         "toml" => {
-            if let Some(found) = resolve_command_in(config_root, "taplo") {
-                messages.push(format!("taplo already available at {}", found.display()));
-            } else {
-                messages.push(install_taplo(config_root, bin_dir)?);
-            }
+            messages.push(ensure_binary(config_root, "taplo", || {
+                install_taplo(config_root, bin_dir)
+            })?);
         }
         "shell" => {
-            if let Some(found) = resolve_command_in(config_root, "bash-language-server") {
-                messages.push(format!(
-                    "bash-language-server already available at {}",
-                    found.display()
-                ));
-            } else {
-                messages.push(install_npm_tool(
+            messages.push(ensure_binary(config_root, "bash-language-server", || {
+                install_npm_tool(
                     config_root,
                     bin_dir,
                     "shell",
                     &["bash-language-server"],
                     "bash-language-server",
-                )?);
-            }
+                )
+            })?);
         }
         "json" => {
-            if let Some(found) = resolve_command_in(config_root, "vscode-json-language-server") {
-                messages.push(format!(
-                    "vscode-json-language-server already available at {}",
-                    found.display()
-                ));
-            } else {
-                messages.push(install_npm_tool(
-                    config_root,
-                    bin_dir,
-                    "json",
-                    &["vscode-langservers-extracted"],
-                    "vscode-json-language-server",
-                )?);
-            }
+            messages.push(ensure_binary(
+                config_root,
+                "vscode-json-language-server",
+                || {
+                    install_npm_tool(
+                        config_root,
+                        bin_dir,
+                        "json",
+                        &["vscode-langservers-extracted"],
+                        "vscode-json-language-server",
+                    )
+                },
+            )?);
         }
         "cpp" => {
             if let Some(found) = resolve_command_in(config_root, "clangd") {
@@ -1167,7 +1140,7 @@ fn install_gopls(config_root: &Path, bin_dir: &Path) -> Result<String, String> {
     Ok(format!("Installed gopls into {}", bin_dir.display()))
 }
 
-fn rust_analyzer_target() -> Option<&'static str> {
+fn host_gnu_darwin_target() -> Option<&'static str> {
     match (env::consts::OS, env::consts::ARCH) {
         ("macos", "aarch64") => Some("aarch64-apple-darwin"),
         ("macos", "x86_64") => Some("x86_64-apple-darwin"),
@@ -1177,34 +1150,41 @@ fn rust_analyzer_target() -> Option<&'static str> {
     }
 }
 
+fn download_gzip_binary(url: &str, bin_dir: &Path, bin_name: &str) -> Result<String, String> {
+    let dest = bin_dir.join(executable_name(bin_name));
+    let gz_path = bin_dir.join(format!(".{bin_name}.gz"));
+
+    let dl_ok = Command::new("curl")
+        .args(["-fsSL", "--max-time", "120", "-o"])
+        .arg(&gz_path)
+        .arg(url)
+        .status()
+        .is_ok_and(|s| s.success());
+    if !dl_ok {
+        let _ = fs::remove_file(&gz_path);
+        return Err(format!("failed to download {bin_name}"));
+    }
+
+    let unpacked = Command::new("gzip").args(["-dc"]).arg(&gz_path).output();
+    let _ = fs::remove_file(&gz_path);
+    match unpacked {
+        Ok(out) if out.status.success() => {
+            fs::write(&dest, out.stdout)
+                .map_err(|err| format!("failed to write {}: {err}", dest.display()))?;
+            make_executable(&dest)?;
+            Ok(format!("Downloaded {bin_name} to {}", dest.display()))
+        }
+        _ => Err(format!("failed to unpack {bin_name}")),
+    }
+}
+
 fn install_rust_analyzer(config_root: &Path, bin_dir: &Path) -> Result<String, String> {
-    if let Some(target) = rust_analyzer_target() {
+    if let Some(target) = host_gnu_darwin_target() {
         let url = format!(
             "https://github.com/rust-lang/rust-analyzer/releases/latest/download/rust-analyzer-{target}.gz"
         );
-        let dest = bin_dir.join(executable_name("rust-analyzer"));
-        let gz_path = bin_dir.join(".rust-analyzer.gz");
-
-        let dl_ok = Command::new("curl")
-            .args(["-fsSL", "--max-time", "120", "-o"])
-            .arg(&gz_path)
-            .arg(&url)
-            .status()
-            .is_ok_and(|s| s.success());
-
-        if dl_ok {
-            let unpacked = Command::new("gzip").args(["-dc"]).arg(&gz_path).output();
-            let _ = fs::remove_file(&gz_path);
-            if let Ok(out) = unpacked
-                && out.status.success()
-            {
-                fs::write(&dest, out.stdout)
-                    .map_err(|err| format!("failed to write {}: {err}", dest.display()))?;
-                make_executable(&dest)?;
-                return Ok(format!("Downloaded rust-analyzer to {}", dest.display()));
-            }
-        } else {
-            let _ = fs::remove_file(&gz_path);
+        if let Ok(msg) = download_gzip_binary(&url, bin_dir, "rust-analyzer") {
+            return Ok(msg);
         }
     }
 
@@ -1254,39 +1234,17 @@ fn install_python_lsp(
         }
     }
 
-    if let Some(npm) = resolve_command_in(config_root, "npm") {
-        let prefix = config_root.join("tools/python");
-        fs::create_dir_all(&prefix)
-            .map_err(|err| format!("failed to create {}: {err}", prefix.display()))?;
-        let status = Command::new(npm)
-            .args(["install", "--no-audit", "--no-fund", "--prefix"])
-            .arg(&prefix)
-            .arg("basedpyright")
-            .env("PATH", augmented_path_in(config_root, &[]))
-            .status()
-            .map_err(|err| format!("failed to run npm: {err}"))?;
-        if status.success() {
-            let src = prefix.join("node_modules/.bin/basedpyright-langserver");
-            let dst = bin_dir.join(executable_name("basedpyright-langserver"));
-            link_or_copy(&src, &dst)?;
-            return Ok((
-                "basedpyright-langserver",
-                format!("Installed basedpyright-langserver into {}", bin_dir.display()),
-            ));
-        }
+    if let Ok(msg) = install_npm_tool(
+        config_root,
+        bin_dir,
+        "python",
+        &["basedpyright"],
+        "basedpyright-langserver",
+    ) {
+        return Ok(("basedpyright-langserver", msg));
     }
 
     Err("neither uv nor npm succeeded while installing basedpyright".into())
-}
-
-fn ruff_target() -> Option<&'static str> {
-    match (env::consts::OS, env::consts::ARCH) {
-        ("macos", "aarch64") => Some("aarch64-apple-darwin"),
-        ("macos", "x86_64") => Some("x86_64-apple-darwin"),
-        ("linux", "aarch64") => Some("aarch64-unknown-linux-gnu"),
-        ("linux", "x86_64") => Some("x86_64-unknown-linux-gnu"),
-        _ => None,
-    }
 }
 
 fn install_ruff(config_root: &Path, bin_dir: &Path) -> Result<String, String> {
@@ -1302,7 +1260,7 @@ fn install_ruff(config_root: &Path, bin_dir: &Path) -> Result<String, String> {
         }
     }
 
-    if let Some(target) = ruff_target() {
+    if let Some(target) = host_gnu_darwin_target() {
         let url = format!(
             "https://github.com/astral-sh/ruff/releases/latest/download/ruff-{target}.tar.gz"
         );
@@ -1379,29 +1337,8 @@ fn install_taplo(config_root: &Path, bin_dir: &Path) -> Result<String, String> {
         let url = format!(
             "https://github.com/tamasfe/taplo/releases/latest/download/taplo-{target}.gz"
         );
-        let dest = bin_dir.join(executable_name("taplo"));
-        let gz_path = bin_dir.join(".taplo.gz");
-
-        let dl_ok = Command::new("curl")
-            .args(["-fsSL", "--max-time", "120", "-o"])
-            .arg(&gz_path)
-            .arg(&url)
-            .status()
-            .is_ok_and(|s| s.success());
-
-        if dl_ok {
-            let unpacked = Command::new("gzip").args(["-dc"]).arg(&gz_path).output();
-            let _ = fs::remove_file(&gz_path);
-            if let Ok(out) = unpacked
-                && out.status.success()
-            {
-                fs::write(&dest, out.stdout)
-                    .map_err(|err| format!("failed to write {}: {err}", dest.display()))?;
-                make_executable(&dest)?;
-                return Ok(format!("Downloaded taplo to {}", dest.display()));
-            }
-        } else {
-            let _ = fs::remove_file(&gz_path);
+        if let Ok(msg) = download_gzip_binary(&url, bin_dir, "taplo") {
+            return Ok(msg);
         }
     }
 

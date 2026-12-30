@@ -118,22 +118,26 @@ pub fn ensure_settings_file() -> Result<String, String> {
     Ok(path.display().to_string())
 }
 
-/// Persists the selected theme ID (or `None` for System default) in `settings.json`.
-pub fn save_theme_setting(theme: Option<String>) -> Result<EditorSettings, String> {
+fn update_settings(edit: impl FnOnce(&mut EditorSettings)) -> Result<EditorSettings, String> {
     let path = settings_path();
     let (mut settings, _) = load_settings_from(&path);
-    settings.theme = theme.filter(|id| !id.trim().is_empty());
+    edit(&mut settings);
     write_settings_file(&path, &settings)?;
     Ok(settings)
 }
 
+/// Persists the selected theme ID (or `None` for System default) in `settings.json`.
+pub fn save_theme_setting(theme: Option<String>) -> Result<EditorSettings, String> {
+    update_settings(|settings| {
+        settings.theme = theme.filter(|id| !id.trim().is_empty());
+    })
+}
+
 /// Persists the editor `wordWrap` setting in `settings.json`.
 pub fn save_word_wrap_setting(word_wrap: bool) -> Result<EditorSettings, String> {
-    let path = settings_path();
-    let (mut settings, _) = load_settings_from(&path);
-    settings.word_wrap = word_wrap;
-    write_settings_file(&path, &settings)?;
-    Ok(settings)
+    update_settings(|settings| {
+        settings.word_wrap = word_wrap;
+    })
 }
 
 fn write_settings_file(path: &Path, settings: &EditorSettings) -> Result<(), String> {

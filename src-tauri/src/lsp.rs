@@ -98,53 +98,7 @@ fn hex_upper(nibble: u8) -> char {
 
 /// Decodes a `file://` URI back into a local filesystem path.
 pub fn file_uri_to_path(uri: &str) -> Option<PathBuf> {
-    let rest = uri.strip_prefix("file://")?;
-    let path_start = rest.find('/')?;
-    let raw_path = &rest[path_start..];
-    let decoded = percent_decode(raw_path)?;
-
-    #[cfg(windows)]
-    let decoded = if decoded.len() >= 3
-        && decoded.as_bytes()[0] == b'/'
-        && decoded.as_bytes()[1].is_ascii_alphabetic()
-        && decoded.as_bytes()[2] == b':'
-    {
-        decoded[1..].to_string()
-    } else {
-        decoded
-    };
-
-    Some(PathBuf::from(decoded))
-}
-
-fn percent_decode(input: &str) -> Option<String> {
-    let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' {
-            if i + 2 >= bytes.len() {
-                return None;
-            }
-            let hi = hex_val(bytes[i + 1])?;
-            let lo = hex_val(bytes[i + 2])?;
-            out.push((hi << 4) | lo);
-            i += 3;
-        } else {
-            out.push(bytes[i]);
-            i += 1;
-        }
-    }
-    String::from_utf8(out).ok()
-}
-
-fn hex_val(byte: u8) -> Option<u8> {
-    match byte {
-        b'0'..=b'9' => Some(byte - b'0'),
-        b'a'..=b'f' => Some(byte - b'a' + 10),
-        b'A'..=b'F' => Some(byte - b'A' + 10),
-        _ => None,
-    }
+    bare_protocol::parse_file_uri(uri)
 }
 
 enum RequestError {
@@ -1145,6 +1099,7 @@ impl LspManager {
             .map(|(_, client)| client)
             .collect();
         lock_unpoisoned(&self.open_docs).clear();
+        lock_unpoisoned(&self.spawning).clear();
         for client in clients {
             client.shutdown().await;
         }

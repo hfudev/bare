@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import {
+  errorMessage,
   type SearchMatch,
   type SearchResponse,
   searchProjectText,
@@ -74,7 +75,7 @@ export function ProjectSearch({
         })
         .catch((err) => {
           if (requestSeqRef.current === reqId) {
-            setError(err instanceof Error ? err.message : String(err));
+            setError(errorMessage(err));
           }
         })
         .finally(() => {

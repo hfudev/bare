@@ -28,20 +28,10 @@ pub fn write_frame<W: Write, T: Serialize>(writer: &mut W, message: &T) -> Resul
     Ok(())
 }
 
-/// Reads one newline-delimited JSON message, returning `Ok(None)` on clean EOF.
-pub fn read_frame<R: BufRead, T: DeserializeOwned>(
-    reader: &mut R,
-) -> Result<Option<T>, FrameError> {
-    let mut buf = Vec::new();
-    // Cap the read at MAX_FRAME_BYTES + 1 so an oversized line without a newline cannot OOM.
-    let bytes_read = reader
-        .take((MAX_FRAME_BYTES + 1) as u64)
-        .read_until(b'\n', &mut buf)?;
-
-    if bytes_read == 0 {
+fn decode_frame_buf<T: DeserializeOwned>(buf: &mut Vec<u8>) -> Result<Option<T>, FrameError> {
+    if buf.is_empty() {
         return Ok(None);
     }
-
     if buf.last() == Some(&b'\n') {
         buf.pop();
     }
@@ -53,9 +43,23 @@ pub fn read_frame<R: BufRead, T: DeserializeOwned>(
     if buf.last() == Some(&b'\r') {
         buf.pop();
     }
-
-    let message = serde_json::from_slice(&buf)?;
+    let message = serde_json::from_slice(buf)?;
     Ok(Some(message))
+}
+
+/// Reads one newline-delimited JSON message, returning `Ok(None)` on clean EOF.
+pub fn read_frame<R: BufRead, T: DeserializeOwned>(
+    reader: &mut R,
+) -> Result<Option<T>, FrameError> {
+    let mut buf = Vec::new();
+    // Cap the read at MAX_FRAME_BYTES + 1 so an oversized line without a newline cannot OOM.
+    let bytes_read = reader
+        .take((MAX_FRAME_BYTES + 1) as u64)
+        .read_until(b'\n', &mut buf)?;
+    if bytes_read == 0 {
+        return Ok(None);
+    }
+    decode_frame_buf(&mut buf)
 }
 
 /// Async variant of [`write_frame`] used by `bare-server` and Tauri streaming tasks.
@@ -88,25 +92,10 @@ where
         .take((MAX_FRAME_BYTES + 1) as u64)
         .read_until(b'\n', &mut buf)
         .await?;
-
     if bytes_read == 0 {
         return Ok(None);
     }
-
-    if buf.last() == Some(&b'\n') {
-        buf.pop();
-    }
-    if buf.len() > MAX_FRAME_BYTES {
-        return Err(FrameError::TooLarge {
-            limit: MAX_FRAME_BYTES,
-        });
-    }
-    if buf.last() == Some(&b'\r') {
-        buf.pop();
-    }
-
-    let message = serde_json::from_slice(&buf)?;
-    Ok(Some(message))
+    decode_frame_buf(&mut buf)
 }
 
 #[cfg(test)]

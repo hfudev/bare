@@ -1,7 +1,5 @@
 import {
   type CSSProperties,
-  type KeyboardEvent as ReactKeyboardEvent,
-  type PointerEvent as ReactPointerEvent,
   useCallback,
   useEffect,
   useRef,
@@ -52,6 +50,7 @@ import {
   type PluginRegistrySnapshot,
   type ProjectInfo,
   readFileText,
+  relativePathFrom,
   reloadPlugins,
   resizeTerminal,
   resolveExistingFile,
@@ -62,6 +61,18 @@ import {
   subscribeTerminal,
   writeFileText,
 } from "./lib/bareApi";
+import {
+  clamp,
+  DEFAULT_FONT_SIZE,
+  DEFAULT_SIDEBAR_WIDTH,
+  DEFAULT_TERMINAL_HEIGHT,
+  MAX_FONT_SIZE,
+  MAX_SIDEBAR_WIDTH,
+  MIN_FONT_SIZE,
+  MIN_SIDEBAR_WIDTH,
+  MIN_TERMINAL_HEIGHT,
+  useLayoutState,
+} from "./lib/useLayoutState";
 import {
   INITIAL_TERMINAL_CONTROLLER_STATE,
   type TerminalControllerState,
@@ -87,20 +98,8 @@ const EMPTY_EDITOR_STATE: ProjectEditorState = {
 };
 const EMPTY_DIAGNOSTICS: LspDiagnostic[] = [];
 
-const LAYOUT_STORAGE_KEY = "bare.layout.v1";
 const TABS_STORAGE_KEY = "bare.tabs.v1";
 const MAX_CLOSED_TABS = 30;
-const DEFAULT_SIDEBAR_WIDTH = 264;
-const MIN_SIDEBAR_WIDTH = 160;
-const MAX_SIDEBAR_WIDTH = 600;
-const MIN_MAIN_WIDTH = 280;
-const DEFAULT_TERMINAL_HEIGHT = 260;
-const MIN_TERMINAL_HEIGHT = 110;
-const MIN_EDITOR_HEIGHT = 120;
-const KEYBOARD_RESIZE_STEP = 16;
-const DEFAULT_FONT_SIZE = 13;
-const MIN_FONT_SIZE = 10;
-const MAX_FONT_SIZE = 22;
 const MAX_JUMP_HISTORY = 100;
 
 interface JumpHistoryStack {
@@ -123,14 +122,6 @@ function pushJumpEntry(stack: LspLocation[], location: LspLocation): void {
   }
 }
 
-interface LayoutState {
-  sidebarWidth: number;
-  sidebarOpen: boolean;
-  terminalHeight: number;
-  terminalOpen: boolean;
-  fontSize: number;
-}
-
 interface PersistedProjectTabs {
   paths: string[];
   activePath: string | null;
@@ -149,53 +140,6 @@ function loadPersistedTabs(): Record<string, PersistedProjectTabs> {
     return parsed as Record<string, PersistedProjectTabs>;
   } catch {
     return {};
-  }
-}
-
-function clamp(value: number, min: number, max: number): number {
-  return Math.max(min, Math.min(max, value));
-}
-
-function loadLayoutState(): LayoutState {
-  const defaults: LayoutState = {
-    sidebarWidth: DEFAULT_SIDEBAR_WIDTH,
-    sidebarOpen: true,
-    terminalHeight: DEFAULT_TERMINAL_HEIGHT,
-    terminalOpen: true,
-    fontSize: DEFAULT_FONT_SIZE,
-  };
-  try {
-    const raw = window.localStorage.getItem(LAYOUT_STORAGE_KEY);
-    if (!raw) {
-      return defaults;
-    }
-    const parsed = JSON.parse(raw) as Partial<LayoutState>;
-    return {
-      sidebarWidth:
-        typeof parsed.sidebarWidth === "number" &&
-        Number.isFinite(parsed.sidebarWidth)
-          ? clamp(parsed.sidebarWidth, MIN_SIDEBAR_WIDTH, MAX_SIDEBAR_WIDTH)
-          : defaults.sidebarWidth,
-      sidebarOpen:
-        typeof parsed.sidebarOpen === "boolean"
-          ? parsed.sidebarOpen
-          : defaults.sidebarOpen,
-      terminalHeight:
-        typeof parsed.terminalHeight === "number" &&
-        Number.isFinite(parsed.terminalHeight)
-          ? Math.max(MIN_TERMINAL_HEIGHT, parsed.terminalHeight)
-          : defaults.terminalHeight,
-      terminalOpen:
-        typeof parsed.terminalOpen === "boolean"
-          ? parsed.terminalOpen
-          : defaults.terminalOpen,
-      fontSize:
-        typeof parsed.fontSize === "number" && Number.isFinite(parsed.fontSize)
-          ? clamp(Math.round(parsed.fontSize), MIN_FONT_SIZE, MAX_FONT_SIZE)
-          : defaults.fontSize,
-    };
-  } catch {
-    return defaults;
   }
 }
 
@@ -233,18 +177,6 @@ function useTauriSubscription<T>(
   }, [subscribe]);
 }
 
-function relativePathFrom(root: string | null, absPath: string): string {
-  if (!root) {
-    return absPath;
-  }
-  const normalizedRoot = root.replace(/\\/g, "/").replace(/\/+$/, "");
-  const normalizedAbs = absPath.replace(/\\/g, "/");
-  if (normalizedAbs.startsWith(`${normalizedRoot}/`)) {
-    return normalizedAbs.slice(normalizedRoot.length + 1);
-  }
-  return absPath;
-}
-
 export function App() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -267,22 +199,30 @@ export function App() {
   const [searchFocusSeq, setSearchFocusSeq] = useState(0);
   const [quickOpenOpen, setQuickOpenOpen] = useState(false);
   const [pluginsOpen, setPluginsOpen] = useState(false);
-  const [initialLayout] = useState<LayoutState>(loadLayoutState);
-  const [sidebarWidth, setSidebarWidth] = useState(initialLayout.sidebarWidth);
-  const [sidebarOpen, setSidebarOpen] = useState(initialLayout.sidebarOpen);
-  const [terminalHeight, setTerminalHeight] = useState(
-    initialLayout.terminalHeight,
-  );
-  const [terminalOpen, setTerminalOpen] = useState(initialLayout.terminalOpen);
-  const [fontSize, setFontSize] = useState(initialLayout.fontSize);
+  const {
+    sidebarWidth,
+    setSidebarWidth,
+    sidebarOpen,
+    setSidebarOpen,
+    terminalHeight,
+    setTerminalHeight,
+    terminalOpen,
+    setTerminalOpen,
+    fontSize,
+    setFontSize,
+    draggingAxis,
+    workspaceRef,
+    mainColumnRef,
+    startResize,
+    moveResize,
+    endResizeDrag,
+    keyResize,
+  } = useLayoutState();
   const [wordWrap, setWordWrap] = useState(false);
   const [lspDiagnosticsEnabled, setLspDiagnosticsEnabled] = useState(false);
   const [diagnosticsByPath, setDiagnosticsByPath] = useState<
     Record<string, LspDiagnostic[]>
   >({});
-  const [draggingAxis, setDraggingAxis] = useState<
-    "sidebar" | "terminal" | null
-  >(null);
   const [editorByProject, setEditorByProject] = useState<
     Record<string, ProjectEditorState>
   >({});
@@ -346,14 +286,6 @@ export function App() {
   }, []);
   const terminalOpenRef = useRef(terminalOpen);
   terminalOpenRef.current = terminalOpen;
-  const workspaceRef = useRef<HTMLDivElement>(null);
-  const mainColumnRef = useRef<HTMLDivElement>(null);
-  const dragRef = useRef<{
-    axis: "sidebar" | "terminal";
-    pointerId: number;
-    startPos: number;
-    startSize: number;
-  } | null>(null);
   const pluginsRef = useRef(plugins);
   pluginsRef.current = plugins;
   const wordWrapRef = useRef(wordWrap);
@@ -392,24 +324,8 @@ export function App() {
         window.clearTimeout(id);
       }
       timers.clear();
-      document.body.classList.remove("is-resizing-col", "is-resizing-row");
     };
   }, []);
-
-  useEffect(() => {
-    try {
-      const payload: LayoutState = {
-        sidebarWidth,
-        sidebarOpen,
-        terminalHeight,
-        terminalOpen,
-        fontSize,
-      };
-      window.localStorage.setItem(LAYOUT_STORAGE_KEY, JSON.stringify(payload));
-    } catch {
-      // Ignore storage quota/availability errors.
-    }
-  }, [fontSize, sidebarOpen, sidebarWidth, terminalHeight, terminalOpen]);
 
   // Persist open editor tab paths per project root so restart restores them.
   useEffect(() => {
@@ -448,129 +364,20 @@ export function App() {
     return () => window.removeEventListener("beforeunload", onBeforeUnload);
   }, []);
 
-  const endResizeDrag = useCallback(() => {
-    dragRef.current = null;
-    setDraggingAxis(null);
-    document.body.classList.remove("is-resizing-col", "is-resizing-row");
-  }, []);
-
-  const clampSidebarWidth = useCallback((width: number) => {
-    const workspaceWidth = workspaceRef.current?.getBoundingClientRect().width;
-    const maxWidth = workspaceWidth
-      ? Math.max(
-          MIN_SIDEBAR_WIDTH,
-          Math.min(MAX_SIDEBAR_WIDTH, workspaceWidth - MIN_MAIN_WIDTH),
-        )
-      : MAX_SIDEBAR_WIDTH;
-    return Math.round(clamp(width, MIN_SIDEBAR_WIDTH, maxWidth));
-  }, []);
-
-  const clampTerminalHeight = useCallback((height: number) => {
-    const mainHeight = mainColumnRef.current?.getBoundingClientRect().height;
-    const maxHeight = mainHeight
-      ? Math.max(MIN_TERMINAL_HEIGHT, mainHeight - MIN_EDITOR_HEIGHT)
-      : height;
-    return Math.round(clamp(height, MIN_TERMINAL_HEIGHT, maxHeight));
-  }, []);
-
-  const handleSidebarResizeStart = useCallback(
-    (event: ReactPointerEvent<HTMLDivElement>) => {
-      if (event.button !== 0) {
-        return;
-      }
-      event.preventDefault();
-      const renderedWidth =
-        workspaceRef.current?.firstElementChild?.getBoundingClientRect().width ??
-        sidebarWidth;
-      dragRef.current = {
-        axis: "sidebar",
-        pointerId: event.pointerId,
-        startPos: event.clientX,
-        startSize: renderedWidth,
-      };
-      setDraggingAxis("sidebar");
-      document.body.classList.add("is-resizing-col");
-      event.currentTarget.setPointerCapture(event.pointerId);
+  const applyLoadedSettings = useCallback(
+    (
+      settings: Awaited<ReturnType<typeof getEditorSettings>>,
+      themes: PluginRegistrySnapshot["themes"],
+    ) => {
+      setWordWrap(Boolean(settings.wordWrap));
+      setLspDiagnosticsEnabled(Boolean(settings.lspDiagnostics));
+      const nextThemeId = settings.theme ?? null;
+      setSelectedThemeId(nextThemeId);
+      const matched =
+        (nextThemeId && themes.find((t) => t.id === nextThemeId)) || null;
+      applyThemePlugin(matched);
     },
-    [sidebarWidth],
-  );
-
-  const handleSidebarResizeMove = useCallback(
-    (event: ReactPointerEvent<HTMLDivElement>) => {
-      const drag = dragRef.current;
-      if (!drag || drag.axis !== "sidebar" || drag.pointerId !== event.pointerId) {
-        return;
-      }
-      setSidebarWidth(
-        clampSidebarWidth(drag.startSize + (event.clientX - drag.startPos)),
-      );
-    },
-    [clampSidebarWidth],
-  );
-
-  const handleTerminalResizeStart = useCallback(
-    (event: ReactPointerEvent<HTMLDivElement>) => {
-      if (event.button !== 0) {
-        return;
-      }
-      event.preventDefault();
-      const renderedHeight =
-        mainColumnRef.current?.lastElementChild?.getBoundingClientRect().height ??
-        terminalHeight;
-      dragRef.current = {
-        axis: "terminal",
-        pointerId: event.pointerId,
-        startPos: event.clientY,
-        startSize: renderedHeight,
-      };
-      setDraggingAxis("terminal");
-      document.body.classList.add("is-resizing-row");
-      event.currentTarget.setPointerCapture(event.pointerId);
-    },
-    [terminalHeight],
-  );
-
-  const handleTerminalResizeMove = useCallback(
-    (event: ReactPointerEvent<HTMLDivElement>) => {
-      const drag = dragRef.current;
-      if (!drag || drag.axis !== "terminal" || drag.pointerId !== event.pointerId) {
-        return;
-      }
-      setTerminalHeight(
-        clampTerminalHeight(drag.startSize - (event.clientY - drag.startPos)),
-      );
-    },
-    [clampTerminalHeight],
-  );
-
-  const handleSidebarResizeKeyDown = useCallback(
-    (event: ReactKeyboardEvent<HTMLDivElement>) => {
-      if (event.key === "ArrowLeft") {
-        event.preventDefault();
-        setSidebarWidth((prev) => clampSidebarWidth(prev - KEYBOARD_RESIZE_STEP));
-      } else if (event.key === "ArrowRight") {
-        event.preventDefault();
-        setSidebarWidth((prev) => clampSidebarWidth(prev + KEYBOARD_RESIZE_STEP));
-      }
-    },
-    [clampSidebarWidth],
-  );
-
-  const handleTerminalResizeKeyDown = useCallback(
-    (event: ReactKeyboardEvent<HTMLDivElement>) => {
-      if (event.key === "ArrowUp") {
-        event.preventDefault();
-        setTerminalHeight((prev) =>
-          clampTerminalHeight(prev + KEYBOARD_RESIZE_STEP),
-        );
-      } else if (event.key === "ArrowDown") {
-        event.preventDefault();
-        setTerminalHeight((prev) =>
-          clampTerminalHeight(prev - KEYBOARD_RESIZE_STEP),
-        );
-      }
-    },
-    [clampTerminalHeight],
+    [],
   );
 
   const handleToggleTerminal = useCallback(() => {
@@ -743,15 +550,7 @@ export function App() {
           return;
         }
         setPlugins(loadedPlugins);
-
-        const themeId = settings.theme ?? null;
-        setSelectedThemeId(themeId);
-        setWordWrap(Boolean(settings.wordWrap));
-        setLspDiagnosticsEnabled(Boolean(settings.lspDiagnostics));
-        const matchedTheme =
-          (themeId && loadedPlugins.themes.find((t) => t.id === themeId)) ||
-          null;
-        applyThemePlugin(matchedTheme);
+        applyLoadedSettings(settings, loadedPlugins.themes);
 
         const nextProjects = await listProjects();
         if (cancelled) {
@@ -776,7 +575,7 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [getTerminalController, loadProject]);
+  }, [applyLoadedSettings, getTerminalController, loadProject]);
 
   const handleOpenFile = useCallback(
     async (
@@ -893,7 +692,7 @@ export function App() {
             ? newRelPath
             : relativePathFrom(project?.root_path ?? null, nextPath);
           const nextLang = detectLanguageId(nextPath);
-          void lspDidClose(tab.path).catch(() => {});
+          disposeTabLsp(tab.path);
           void lspDidOpen(
             nextPath,
             nextLang,
@@ -934,7 +733,7 @@ export function App() {
         const remaining = state.tabs.filter((tab) => {
           const match = tab.path === absPath || (isDir && tab.path.startsWith(prefix));
           if (match) {
-            void lspDidClose(tab.path).catch(() => {});
+            disposeTabLsp(tab.path);
           }
           return !match;
         });
@@ -1189,15 +988,7 @@ export function App() {
         if (/[\\/]settings\.json$/i.test(path)) {
           void getEditorSettings()
             .then((nextSettings) => {
-              setWordWrap(Boolean(nextSettings.wordWrap));
-              setLspDiagnosticsEnabled(Boolean(nextSettings.lspDiagnostics));
-              const nextThemeId = nextSettings.theme ?? null;
-              setSelectedThemeId(nextThemeId);
-              const matched =
-                (nextThemeId &&
-                  pluginsRef.current.themes.find((t) => t.id === nextThemeId)) ||
-                null;
-              applyThemePlugin(matched);
+              applyLoadedSettings(nextSettings, pluginsRef.current.themes);
             })
             .catch(() => {});
         }
@@ -1222,7 +1013,7 @@ export function App() {
         savingPathsRef.current.delete(path);
       }
     },
-    [showNotice, updateTab],
+    [applyLoadedSettings, showNotice, updateTab],
   );
 
   const handleOpenSettings = useCallback(async () => {
@@ -1546,7 +1337,7 @@ export function App() {
         await closeProject(projectId, true);
         getTerminalController().onProjectClosed(projectId);
         for (const tab of closingTabs) {
-          void lspDidClose(tab.path).catch(() => {});
+          disposeTabLsp(tab.path);
         }
         setEditorByProject((prev) => {
           const next = { ...prev };
@@ -1589,23 +1380,21 @@ export function App() {
       if (created && activeProjectIdRef.current === projectId) {
         dispatchGlobalCommand("focus-terminal");
       }
-      await refreshProjects();
     } catch (err) {
       setError(errorMessage(err));
     }
-  }, [getTerminalController, refreshProjects]);
+  }, [getTerminalController]);
 
   const handleKillTerminal = useCallback(
     async (terminalId: string) => {
       setError(null);
       try {
         await getTerminalController().killTerminal(terminalId);
-        await refreshProjects();
       } catch (err) {
         setError(errorMessage(err));
       }
     },
-    [getTerminalController, refreshProjects],
+    [getTerminalController],
   );
 
   const handleSelectTerminal = useCallback(
@@ -1990,13 +1779,13 @@ export function App() {
                   ? "split-handle split-handle--vertical split-handle--dragging"
                   : "split-handle split-handle--vertical"
               }
-              onPointerDown={handleSidebarResizeStart}
-              onPointerMove={handleSidebarResizeMove}
+              onPointerDown={(e) => startResize("sidebar", e)}
+              onPointerMove={(e) => moveResize("sidebar", e)}
               onPointerUp={endResizeDrag}
               onPointerCancel={endResizeDrag}
               onLostPointerCapture={endResizeDrag}
               onDoubleClick={() => setSidebarWidth(DEFAULT_SIDEBAR_WIDTH)}
-              onKeyDown={handleSidebarResizeKeyDown}
+              onKeyDown={(e) => keyResize("sidebar", e)}
             />
           </>
         ) : null}
@@ -2057,13 +1846,13 @@ export function App() {
                     ? "split-handle split-handle--horizontal split-handle--dragging"
                     : "split-handle split-handle--horizontal"
                 }
-                onPointerDown={handleTerminalResizeStart}
-                onPointerMove={handleTerminalResizeMove}
+                onPointerDown={(e) => startResize("terminal", e)}
+                onPointerMove={(e) => moveResize("terminal", e)}
                 onPointerUp={endResizeDrag}
                 onPointerCancel={endResizeDrag}
                 onLostPointerCapture={endResizeDrag}
                 onDoubleClick={() => setTerminalHeight(DEFAULT_TERMINAL_HEIGHT)}
-                onKeyDown={handleTerminalResizeKeyDown}
+                onKeyDown={(e) => keyResize("terminal", e)}
               />
 
               <TerminalPanel

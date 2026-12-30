@@ -23,6 +23,7 @@ import {
   type TerminalSnapshot,
   type TerminalSpan,
 } from "../lib/bareApi";
+import { useDarkScheme } from "../lib/hooks";
 import { COMMAND_EVENT, type PaneCommand } from "../lib/keymaps";
 import {
   encodeTerminalKeyEvent,
@@ -356,9 +357,7 @@ export function TerminalView({
     cellWidth: 7.8,
     cellHeight: Math.ceil(fontSize * LINE_HEIGHT_RATIO),
   }));
-  const [isDark, setIsDark] = useState(() =>
-    window.matchMedia("(prefers-color-scheme: dark)").matches,
-  );
+  const isDark = useDarkScheme();
 
   const isMac = isMacPlatform();
   const palette = isDark ? DARK_PALETTE : LIGHT_PALETTE;
@@ -435,14 +434,6 @@ export function TerminalView({
       window.removeEventListener(COMMAND_EVENT, onWindowCommand);
     };
   }, [disabled, selectAllScreen, terminalId]);
-
-  // Keep palette synchronized with OS light/dark appearance.
-  useEffect(() => {
-    const media = window.matchMedia("(prefers-color-scheme: dark)");
-    const listener = (event: MediaQueryListEvent) => setIsDark(event.matches);
-    media.addEventListener("change", listener);
-    return () => media.removeEventListener("change", listener);
-  }, []);
 
   // Re-measure monospace cell metrics once custom fonts finish loading.
   useEffect(() => {

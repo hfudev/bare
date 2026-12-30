@@ -94,13 +94,13 @@ impl SubscriptionState {
     }
 }
 
-async fn run_blocking<T, F>(task: F) -> Result<T, String>
+async fn run_ipc<T, F>(op: F) -> Result<T, String>
 where
     T: Send + 'static,
-    F: FnOnce(Endpoint) -> Result<T, String> + Send + 'static,
+    F: FnMut(&Endpoint) -> Result<T, ClientError> + Send + 'static,
 {
     let endpoint = Endpoint::resolve().map_err(|err| err.to_string())?;
-    tauri::async_runtime::spawn_blocking(move || task(endpoint))
+    tauri::async_runtime::spawn_blocking(move || with_server(&endpoint, op))
         .await
         .map_err(|err| format!("IPC worker failed: {err}"))?
 }
@@ -125,31 +125,27 @@ where
 /// Ensures `bare-server` is running (auto-starting a sibling binary if needed) and returns status.
 #[tauri::command]
 async fn ensure_server() -> Result<ServerStatus, String> {
-    run_blocking(|endpoint| client::ensure_server(&endpoint).map_err(|err| err.to_string())).await
+    let endpoint = Endpoint::resolve().map_err(|err| err.to_string())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        client::ensure_server(&endpoint).map_err(|err| err.to_string())
+    })
+    .await
+    .map_err(|err| format!("IPC worker failed: {err}"))?
 }
 
 #[tauri::command]
 async fn list_projects() -> Result<Vec<ProjectInfo>, String> {
-    run_blocking(|endpoint| with_server(&endpoint, client::list_projects)).await
+    run_ipc(client::list_projects).await
 }
 
 #[tauri::command]
 async fn open_project(root_path: String) -> Result<ProjectInfo, String> {
-    let expanded = bare_protocol::expand_tilde(root_path.trim())
-        .display()
-        .to_string();
-    run_blocking(move |endpoint| with_server(&endpoint, |ep| client::open_project(ep, &expanded)))
-        .await
+    run_ipc(move |ep| client::open_project(ep, &root_path)).await
 }
 
 #[tauri::command]
 async fn close_project(project_id: String, kill_terminals: bool) -> Result<(), String> {
-    run_blocking(move |endpoint| {
-        with_server(&endpoint, |ep| {
-            client::close_project(ep, &project_id, kill_terminals)
-        })
-    })
-    .await
+    run_ipc(move |ep| client::close_project(ep, &project_id, kill_terminals)).await
 }
 
 #[tauri::command]
@@ -167,8 +163,7 @@ async fn pick_project_folder(app: AppHandle) -> Result<Option<String>, String> {
 
 #[tauri::command]
 async fn list_terminals(project_id: String) -> Result<Vec<TerminalInfo>, String> {
-    run_blocking(move |endpoint| with_server(&endpoint, |ep| client::list_terminals(ep, &project_id)))
-        .await
+    run_ipc(move |ep| client::list_terminals(ep, &project_id)).await
 }
 
 #[tauri::command]
@@ -178,54 +173,32 @@ async fn create_terminal(
     rows: u16,
     cwd: Option<String>,
 ) -> Result<TerminalInfo, String> {
-    run_blocking(move |endpoint| {
-        with_server(&endpoint, |ep| {
-            client::create_terminal(ep, &project_id, cols, rows, cwd.clone())
-        })
-    })
-    .await
+    run_ipc(move |ep| client::create_terminal(ep, &project_id, cols, rows, cwd.clone())).await
 }
 
 #[tauri::command]
 async fn kill_terminal(terminal_id: String) -> Result<(), String> {
-    run_blocking(move |endpoint| with_server(&endpoint, |ep| client::kill_terminal(ep, &terminal_id)))
-        .await
+    run_ipc(move |ep| client::kill_terminal(ep, &terminal_id)).await
 }
 
 #[tauri::command]
 async fn clear_terminal(terminal_id: String) -> Result<(), String> {
-    run_blocking(move |endpoint| with_server(&endpoint, |ep| client::clear_terminal(ep, &terminal_id)))
-        .await
+    run_ipc(move |ep| client::clear_terminal(ep, &terminal_id)).await
 }
 
 #[tauri::command]
 async fn set_active_terminal(project_id: String, terminal_id: String) -> Result<(), String> {
-    run_blocking(move |endpoint| {
-        with_server(&endpoint, |ep| {
-            client::set_active_terminal(ep, &project_id, &terminal_id)
-        })
-    })
-    .await
+    run_ipc(move |ep| client::set_active_terminal(ep, &project_id, &terminal_id)).await
 }
 
 #[tauri::command]
 async fn send_terminal_input(terminal_id: String, data: String) -> Result<(), String> {
-    run_blocking(move |endpoint| {
-        with_server(&endpoint, |ep| {
-            client::send_terminal_input(ep, &terminal_id, &data)
-        })
-    })
-    .await
+    run_ipc(move |ep| client::send_terminal_input(ep, &terminal_id, &data)).await
 }
 
 #[tauri::command]
 async fn resize_terminal(terminal_id: String, cols: u16, rows: u16) -> Result<(), String> {
-    run_blocking(move |endpoint| {
-        with_server(&endpoint, |ep| {
-            client::resize_terminal(ep, &terminal_id, cols, rows)
-        })
-    })
-    .await
+    run_ipc(move |ep| client::resize_terminal(ep, &terminal_id, cols, rows)).await
 }
 
 /// Replaces the active `bare-server` snapshot stream with a subscription for `terminal_id`.
@@ -342,19 +315,12 @@ async fn connect_tokio(endpoint: &Endpoint) -> Result<TokioStream, String> {
         .map_err(|err| err.to_string())
 }
 
-fn activate_window(app: &AppHandle) {
-    #[cfg(target_os = "macos")]
-    {
-        macos::activate_main_window(app);
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        use tauri::Manager;
-        if let Some(window) = app.get_webview_window("main") {
-            let _ = window.unminimize();
-            let _ = window.show();
-            let _ = window.set_focus();
-        }
+pub(crate) fn activate_main_window(app: &AppHandle) {
+    use tauri::Manager;
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
     }
 }
 
@@ -388,7 +354,7 @@ async fn run_gui_handoff_listener(app: AppHandle) {
 
         while let Ok(Some(frame)) = read_frame_async::<_, Response>(&mut reader).await {
             if let Response::OpenTarget(target) = frame {
-                activate_window(&app);
+                activate_main_window(&app);
                 let _ = app.emit(OPEN_TARGET_EVENT, target);
             }
         }
@@ -536,15 +502,22 @@ async fn list_plugins(state: State<'_, PluginState>) -> Result<plugins::PluginRe
     Ok(state.snapshot())
 }
 
-#[tauri::command]
-async fn reload_plugins(
-    state: State<'_, PluginState>,
-    lsp_state: State<'_, Arc<lsp::LspManager>>,
+async fn reload_registry_and_reset_lsp(
+    state: &PluginState,
+    lsp_state: &lsp::LspManager,
 ) -> Result<plugins::PluginRegistry, String> {
     let loaded = spawn_worker("plugin", || Ok(plugins::load_plugins())).await?;
     state.replace(loaded.clone());
     lsp_state.shutdown_all().await;
     Ok(loaded)
+}
+
+#[tauri::command]
+async fn reload_plugins(
+    state: State<'_, PluginState>,
+    lsp_state: State<'_, Arc<lsp::LspManager>>,
+) -> Result<plugins::PluginRegistry, String> {
+    reload_registry_and_reset_lsp(&state, &lsp_state).await
 }
 
 #[tauri::command]
@@ -573,9 +546,7 @@ async fn doctor_fix(
     let filter = targets.unwrap_or_default();
     let report =
         spawn_worker("doctor", move || Ok(bare_protocol::plugins::doctor_fix(&filter))).await?;
-    let loaded = spawn_worker("plugin", || Ok(plugins::load_plugins())).await?;
-    state.replace(loaded);
-    lsp_state.shutdown_all().await;
+    reload_registry_and_reset_lsp(&state, &lsp_state).await?;
     Ok(report)
 }
 
@@ -589,9 +560,7 @@ async fn install_plugin(
         bare_protocol::plugins::install_plugin(&target, true)
     })
     .await?;
-    let loaded = spawn_worker("plugin", || Ok(plugins::load_plugins())).await?;
-    state.replace(loaded);
-    lsp_state.shutdown_all().await;
+    reload_registry_and_reset_lsp(&state, &lsp_state).await?;
     Ok(result)
 }
 
@@ -602,9 +571,7 @@ async fn remove_plugin(
     id: String,
 ) -> Result<bool, String> {
     let removed = spawn_worker("plugin", move || bare_protocol::plugins::remove_plugin(&id)).await?;
-    let loaded = spawn_worker("plugin", || Ok(plugins::load_plugins())).await?;
-    state.replace(loaded);
-    lsp_state.shutdown_all().await;
+    reload_registry_and_reset_lsp(&state, &lsp_state).await?;
     Ok(removed)
 }
 
@@ -618,46 +585,48 @@ async fn set_word_wrap(word_wrap: bool) -> Result<formatter::EditorSettings, Str
     spawn_worker("settings", move || formatter::save_word_wrap_setting(word_wrap)).await
 }
 
-#[tauri::command]
-async fn lsp_did_open(
-    plugin_state: State<'_, PluginState>,
-    lsp_state: State<'_, Arc<lsp::LspManager>>,
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LspDocArgs {
     path: String,
     language: String,
     content: String,
     project_root: Option<String>,
+}
+
+impl LspDocArgs {
+    fn as_ctx(&self) -> lsp::DocContext<'_> {
+        lsp::DocContext {
+            path: &self.path,
+            language: &self.language,
+            content: &self.content,
+            project_root: self.project_root.as_deref(),
+        }
+    }
+}
+
+#[tauri::command]
+async fn lsp_did_open(
+    plugin_state: State<'_, PluginState>,
+    lsp_state: State<'_, Arc<lsp::LspManager>>,
+    doc: LspDocArgs,
 ) -> Result<(), String> {
-    let Some(plugin) = plugin_state.find_lsp(&language, &path) else {
+    let Some(plugin) = plugin_state.find_lsp(&doc.language, &doc.path) else {
         return Ok(());
     };
-    let doc = lsp::DocContext {
-        path: &path,
-        language: &language,
-        content: &content,
-        project_root: project_root.as_deref(),
-    };
-    lsp_state.did_open(&plugin, &doc).await
+    lsp_state.did_open(&plugin, &doc.as_ctx()).await
 }
 
 #[tauri::command]
 async fn lsp_did_change(
     plugin_state: State<'_, PluginState>,
     lsp_state: State<'_, Arc<lsp::LspManager>>,
-    path: String,
-    language: String,
-    content: String,
-    project_root: Option<String>,
+    doc: LspDocArgs,
 ) -> Result<(), String> {
-    let Some(plugin) = plugin_state.find_lsp(&language, &path) else {
+    let Some(plugin) = plugin_state.find_lsp(&doc.language, &doc.path) else {
         return Ok(());
     };
-    let doc = lsp::DocContext {
-        path: &path,
-        language: &language,
-        content: &content,
-        project_root: project_root.as_deref(),
-    };
-    lsp_state.did_change(&plugin, &doc).await
+    lsp_state.did_change(&plugin, &doc.as_ctx()).await
 }
 
 #[tauri::command]
@@ -680,99 +649,67 @@ async fn lsp_did_close(
 }
 
 #[tauri::command]
-#[allow(clippy::too_many_arguments)]
 async fn lsp_goto_definition(
     plugin_state: State<'_, PluginState>,
     lsp_state: State<'_, Arc<lsp::LspManager>>,
-    path: String,
-    language: String,
-    content: String,
+    doc: LspDocArgs,
     line: u32,
     col: u32,
-    project_root: Option<String>,
 ) -> Result<Vec<lsp::LspLocation>, String> {
-    let Some(plugin) = plugin_state.find_lsp(&language, &path) else {
+    let Some(plugin) = plugin_state.find_lsp(&doc.language, &doc.path) else {
         return Ok(Vec::new());
     };
-    let doc = lsp::DocContext {
-        path: &path,
-        language: &language,
-        content: &content,
-        project_root: project_root.as_deref(),
-    };
-    lsp_state.goto_definition(&plugin, &doc, line, col).await
+    lsp_state
+        .goto_definition(&plugin, &doc.as_ctx(), line, col)
+        .await
 }
 
 #[tauri::command]
-#[allow(clippy::too_many_arguments)]
 async fn lsp_goto_implementation(
     plugin_state: State<'_, PluginState>,
     lsp_state: State<'_, Arc<lsp::LspManager>>,
-    path: String,
-    language: String,
-    content: String,
+    doc: LspDocArgs,
     line: u32,
     col: u32,
-    project_root: Option<String>,
 ) -> Result<Vec<lsp::LspLocation>, String> {
-    let Some(plugin) = plugin_state.find_lsp(&language, &path) else {
+    let Some(plugin) = plugin_state.find_lsp(&doc.language, &doc.path) else {
         return Ok(Vec::new());
     };
-    let doc = lsp::DocContext {
-        path: &path,
-        language: &language,
-        content: &content,
-        project_root: project_root.as_deref(),
-    };
-    lsp_state.goto_implementation(&plugin, &doc, line, col).await
+    lsp_state
+        .goto_implementation(&plugin, &doc.as_ctx(), line, col)
+        .await
 }
 
 #[tauri::command]
-#[allow(clippy::too_many_arguments)]
 async fn lsp_find_references(
     plugin_state: State<'_, PluginState>,
     lsp_state: State<'_, Arc<lsp::LspManager>>,
-    path: String,
-    language: String,
-    content: String,
+    doc: LspDocArgs,
     line: u32,
     col: u32,
-    project_root: Option<String>,
 ) -> Result<Vec<lsp::LspLocation>, String> {
-    let Some(plugin) = plugin_state.find_lsp(&language, &path) else {
+    let Some(plugin) = plugin_state.find_lsp(&doc.language, &doc.path) else {
         return Ok(Vec::new());
     };
-    let doc = lsp::DocContext {
-        path: &path,
-        language: &language,
-        content: &content,
-        project_root: project_root.as_deref(),
-    };
-    lsp_state.find_references(&plugin, &doc, line, col).await
+    lsp_state
+        .find_references(&plugin, &doc.as_ctx(), line, col)
+        .await
 }
 
 #[tauri::command]
-#[allow(clippy::too_many_arguments)]
 async fn lsp_call_hierarchy(
     plugin_state: State<'_, PluginState>,
     lsp_state: State<'_, Arc<lsp::LspManager>>,
-    path: String,
-    language: String,
-    content: String,
+    doc: LspDocArgs,
     line: u32,
     col: u32,
-    project_root: Option<String>,
 ) -> Result<Option<lsp::LspCallHierarchy>, String> {
-    let Some(plugin) = plugin_state.find_lsp(&language, &path) else {
+    let Some(plugin) = plugin_state.find_lsp(&doc.language, &doc.path) else {
         return Ok(None);
     };
-    let doc = lsp::DocContext {
-        path: &path,
-        language: &language,
-        content: &content,
-        project_root: project_root.as_deref(),
-    };
-    lsp_state.call_hierarchy(&plugin, &doc, line, col).await
+    lsp_state
+        .call_hierarchy(&plugin, &doc.as_ctx(), line, col)
+        .await
 }
 
 #[tauri::command]

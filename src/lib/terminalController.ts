@@ -56,6 +56,15 @@ interface SubscriptionTarget {
   scrollOffset: number;
 }
 
+interface ProjectTerminalRecord {
+  terminals: TerminalInfo[];
+  activeTerminalId: string | null;
+  /** True once any terminal has been observed, created, or explicitly emptied. */
+  initialized: boolean;
+  epoch: number;
+  autoCreateInFlight: Promise<TerminalInfo | null> | null;
+}
+
 /**
  * Authoritative client-side coordinator for project-scoped terminals, snapshots,
  * serialized `subscribeTerminal` calls, and deduplicated first-open default shells.
@@ -83,16 +92,8 @@ export class TerminalSessionController {
   private selectionVersion = 0;
   private defaultSize: TerminalSize = { ...DEFAULT_SIZE };
 
-  private readonly terminalsByProject = new Map<string, TerminalInfo[]>();
-  private readonly activeTerminalByProject = new Map<string, string | null>();
-  private readonly seenTerminalProjects = new Set<string>();
-  private readonly explicitlyEmptiedProjects = new Set<string>();
+  private readonly projects = new Map<string, ProjectTerminalRecord>();
   private readonly closedProjects = new Set<string>();
-  private readonly autoCreateInFlight = new Map<
-    string,
-    Promise<TerminalInfo | null>
-  >();
-  private readonly mutationEpoch = new Map<string, number>();
 
   private snapshotListenerReady: Promise<void> = Promise.resolve();
   private subscribeInFlight = false;
@@ -112,9 +113,24 @@ export class TerminalSessionController {
     this.onProjectMetaMutated = callbacks.onProjectMetaMutated;
   }
 
+  private getOrCreateRecord(projectId: string): ProjectTerminalRecord {
+    let record = this.projects.get(projectId);
+    if (!record) {
+      record = {
+        terminals: [],
+        activeTerminalId: null,
+        initialized: false,
+        epoch: 0,
+        autoCreateInFlight: null,
+      };
+      this.projects.set(projectId, record);
+    }
+    return record;
+  }
+
   getState(): TerminalControllerState {
     const terminals = this.activeProjectId
-      ? [...(this.terminalsByProject.get(this.activeProjectId) ?? [])]
+      ? [...(this.projects.get(this.activeProjectId)?.terminals ?? [])]
       : [];
     return {
       activeProjectId: this.activeProjectId,
@@ -142,15 +158,12 @@ export class TerminalSessionController {
   seedProjects(projects: readonly ProjectInfo[]): void {
     for (const project of projects) {
       this.closedProjects.delete(project.id);
-      if (
-        !this.activeTerminalByProject.has(project.id) &&
-        project.active_terminal_id
-      ) {
-        this.activeTerminalByProject.set(project.id, project.active_terminal_id);
+      const record = this.getOrCreateRecord(project.id);
+      if (record.activeTerminalId === null && project.active_terminal_id) {
+        record.activeTerminalId = project.active_terminal_id;
       }
       if (project.terminal_count > 0) {
-        this.seenTerminalProjects.add(project.id);
-        this.explicitlyEmptiedProjects.delete(project.id);
+        record.initialized = true;
       }
     }
   }
@@ -194,24 +207,22 @@ export class TerminalSessionController {
         this.activeProjectId !== project.id
       ) {
         if (!this.closedProjects.has(project.id)) {
-          this.terminalsByProject.set(project.id, list);
+          const record = this.getOrCreateRecord(project.id);
+          record.terminals = list;
           if (list.length > 0) {
-            this.seenTerminalProjects.add(project.id);
-            this.explicitlyEmptiedProjects.delete(project.id);
+            record.initialized = true;
           }
         }
         return;
       }
 
+      const record = this.getOrCreateRecord(project.id);
       if (list.length > 0) {
-        this.seenTerminalProjects.add(project.id);
-        this.explicitlyEmptiedProjects.delete(project.id);
-        this.terminalsByProject.set(project.id, list);
+        record.initialized = true;
+        record.terminals = list;
       } else {
         const shouldAutoCreate =
-          (options?.autoCreateDefault ?? true) &&
-          !this.explicitlyEmptiedProjects.has(project.id) &&
-          !this.seenTerminalProjects.has(project.id);
+          (options?.autoCreateDefault ?? true) && !record.initialized;
 
         if (shouldAutoCreate) {
           const created = await this.ensureDefaultTerminal(project);
@@ -222,17 +233,17 @@ export class TerminalSessionController {
             return;
           }
           list = created
-            ? (this.terminalsByProject.get(project.id) ?? [created])
+            ? (this.projects.get(project.id)?.terminals ?? [created])
             : [];
         } else {
-          this.terminalsByProject.set(project.id, []);
-          this.activeTerminalByProject.set(project.id, null);
+          record.terminals = [];
+          record.activeTerminalId = null;
           this.onProjectMetaMutated?.(project.id, 0, null);
         }
       }
 
       const remembered =
-        this.activeTerminalByProject.get(project.id) ??
+        this.projects.get(project.id)?.activeTerminalId ??
         project.active_terminal_id ??
         null;
       const preferred =
@@ -256,7 +267,7 @@ export class TerminalSessionController {
     if (!projectId) {
       return;
     }
-    const list = this.terminalsByProject.get(projectId) ?? [];
+    const list = this.projects.get(projectId)?.terminals ?? [];
     if (!list.some((term) => term.id === terminalId)) {
       return;
     }
@@ -272,32 +283,8 @@ export class TerminalSessionController {
       return null;
     }
 
-    this.bumpEpoch(projectId);
-    const created = await this.api.createTerminal(
-      projectId,
-      this.defaultSize.cols,
-      this.defaultSize.rows,
-      cwd,
-    );
-
-    if (this.closedProjects.has(projectId)) {
-      void this.api.killTerminal(created.id).catch(() => {});
-      return null;
-    }
-
-    this.seenTerminalProjects.add(projectId);
-    this.explicitlyEmptiedProjects.delete(projectId);
-
-    const existing = this.terminalsByProject.get(projectId) ?? [];
-    const nextList = existing.some((term) => term.id === created.id)
-      ? existing
-      : [...existing, created];
-    this.terminalsByProject.set(projectId, nextList);
-    this.activeTerminalByProject.set(projectId, created.id);
-    this.bumpEpoch(projectId);
-    this.onProjectMetaMutated?.(projectId, nextList.length, created.id);
-
-    if (this.activeProjectId === projectId) {
+    const created = await this.spawnAndRecordTerminal(projectId, cwd);
+    if (created && this.activeProjectId === projectId) {
       const version = ++this.selectionVersion;
       await this.activateTerminalInternal(projectId, created.id, 0, version);
     }
@@ -310,29 +297,29 @@ export class TerminalSessionController {
       return;
     }
 
-    this.bumpEpoch(projectId);
+    const record = this.getOrCreateRecord(projectId);
+    record.epoch += 1;
     await this.api.killTerminal(terminalId);
     const remaining = await this.api.listTerminals(projectId);
-    this.bumpEpoch(projectId);
+    record.epoch += 1;
 
     if (this.closedProjects.has(projectId)) {
       return;
     }
 
-    this.terminalsByProject.set(projectId, remaining);
+    record.terminals = remaining;
     if (remaining.length === 0) {
-      this.explicitlyEmptiedProjects.add(projectId);
-      this.seenTerminalProjects.add(projectId);
+      record.initialized = true;
     }
 
-    const prevRemembered = this.activeTerminalByProject.get(projectId) ?? null;
+    const prevRemembered = record.activeTerminalId;
     const nextActive =
       prevRemembered &&
       prevRemembered !== terminalId &&
       remaining.some((term) => term.id === prevRemembered)
         ? prevRemembered
         : (remaining[0]?.id ?? null);
-    this.activeTerminalByProject.set(projectId, nextActive);
+    record.activeTerminalId = nextActive;
     this.onProjectMetaMutated?.(projectId, remaining.length, nextActive);
 
     if (this.activeProjectId === projectId) {
@@ -354,13 +341,13 @@ export class TerminalSessionController {
     if (!projectId || this.activeTerminalId !== next.terminal_id) {
       return false;
     }
-    const list = this.terminalsByProject.get(projectId);
-    if (!list || !list.some((term) => term.id === next.terminal_id)) {
+    const record = this.projects.get(projectId);
+    if (!record || !record.terminals.some((term) => term.id === next.terminal_id)) {
       return false;
     }
 
     this.snapshot = next;
-    const updatedList = list.map((term) =>
+    record.terminals = record.terminals.map((term) =>
       term.id === next.terminal_id
         ? {
             ...term,
@@ -373,7 +360,6 @@ export class TerminalSessionController {
           }
         : term,
     );
-    this.terminalsByProject.set(projectId, updatedList);
     this.emitState();
     return true;
   }
@@ -389,11 +375,7 @@ export class TerminalSessionController {
 
   onProjectClosed(projectId: string): void {
     this.closedProjects.add(projectId);
-    this.seenTerminalProjects.delete(projectId);
-    this.explicitlyEmptiedProjects.delete(projectId);
-    this.activeTerminalByProject.delete(projectId);
-    this.terminalsByProject.delete(projectId);
-    this.mutationEpoch.delete(projectId);
+    this.projects.delete(projectId);
   }
 
   disconnect(): void {
@@ -404,14 +386,9 @@ export class TerminalSessionController {
     this.onChange(this.getState());
   }
 
-  private bumpEpoch(projectId: string): void {
-    const current = this.mutationEpoch.get(projectId) ?? 0;
-    this.mutationEpoch.set(projectId, current + 1);
-  }
-
   private findTerminalProject(terminalId: string): string | null {
-    for (const [projectId, list] of this.terminalsByProject.entries()) {
-      if (list.some((term) => term.id === terminalId)) {
+    for (const [projectId, record] of this.projects.entries()) {
+      if (record.terminals.some((term) => term.id === terminalId)) {
         return projectId;
       }
     }
@@ -423,66 +400,72 @@ export class TerminalSessionController {
   ): Promise<TerminalInfo[]> {
     let lastList: TerminalInfo[] = [];
     for (let attempt = 0; attempt < MAX_LIST_RETRIES; attempt += 1) {
-      const inFlight = this.autoCreateInFlight.get(projectId);
-      if (inFlight) {
+      const record = this.getOrCreateRecord(projectId);
+      if (record.autoCreateInFlight) {
         try {
-          await inFlight;
+          await record.autoCreateInFlight;
         } catch {
           // Let listTerminals observe server state and callers surface spawn errors.
         }
       }
-      const epochBefore = this.mutationEpoch.get(projectId) ?? 0;
+      const epochBefore = record.epoch;
       const list = await this.api.listTerminals(projectId);
       lastList = list;
-      const epochAfter = this.mutationEpoch.get(projectId) ?? 0;
-      if (
-        epochBefore === epochAfter &&
-        !this.autoCreateInFlight.has(projectId)
-      ) {
+      if (epochBefore === record.epoch && !record.autoCreateInFlight) {
         return list;
       }
     }
     return lastList;
   }
 
+  private async spawnAndRecordTerminal(
+    projectId: string,
+    cwd?: string,
+  ): Promise<TerminalInfo | null> {
+    const record = this.getOrCreateRecord(projectId);
+    record.epoch += 1;
+    const created = await this.api.createTerminal(
+      projectId,
+      this.defaultSize.cols,
+      this.defaultSize.rows,
+      cwd,
+    );
+
+    if (this.closedProjects.has(projectId)) {
+      void this.api.killTerminal(created.id).catch(() => {});
+      return null;
+    }
+
+    const current = this.getOrCreateRecord(projectId);
+    current.initialized = true;
+    if (!current.terminals.some((term) => term.id === created.id)) {
+      current.terminals = [...current.terminals, created];
+    }
+    current.activeTerminalId = created.id;
+    current.epoch += 1;
+    this.onProjectMetaMutated?.(projectId, current.terminals.length, created.id);
+    return created;
+  }
+
   private ensureDefaultTerminal(
     project: ProjectInfo,
   ): Promise<TerminalInfo | null> {
-    const existing = this.autoCreateInFlight.get(project.id);
-    if (existing) {
-      return existing;
+    const record = this.getOrCreateRecord(project.id);
+    if (record.autoCreateInFlight) {
+      return record.autoCreateInFlight;
     }
 
-    this.bumpEpoch(project.id);
-    const promise = this.api
-      .createTerminal(
-        project.id,
-        this.defaultSize.cols,
-        this.defaultSize.rows,
-        project.root_path,
-      )
-      .then((created) => {
-        if (this.closedProjects.has(project.id)) {
-          void this.api.killTerminal(created.id).catch(() => {});
-          return null;
-        }
-        this.seenTerminalProjects.add(project.id);
-        this.explicitlyEmptiedProjects.delete(project.id);
-        const list = this.terminalsByProject.get(project.id) ?? [];
-        const nextList = list.some((term) => term.id === created.id)
-          ? list
-          : [...list, created];
-        this.terminalsByProject.set(project.id, nextList);
-        this.activeTerminalByProject.set(project.id, created.id);
-        this.bumpEpoch(project.id);
-        this.onProjectMetaMutated?.(project.id, nextList.length, created.id);
-        return created;
-      })
-      .finally(() => {
-        this.autoCreateInFlight.delete(project.id);
-      });
+    const promise = this.spawnAndRecordTerminal(
+      project.id,
+      project.root_path,
+    ).finally(() => {
+      const current = this.projects.get(project.id);
+      if (current) {
+        current.autoCreateInFlight = null;
+      }
+    });
 
-    this.autoCreateInFlight.set(project.id, promise);
+    record.autoCreateInFlight = promise;
     return promise;
   }
 
@@ -503,9 +486,13 @@ export class TerminalSessionController {
     }
 
     if (projectId) {
-      const list = this.terminalsByProject.get(projectId) ?? [];
-      this.activeTerminalByProject.set(projectId, terminalId);
-      this.onProjectMetaMutated?.(projectId, list.length, terminalId);
+      const record = this.getOrCreateRecord(projectId);
+      record.activeTerminalId = terminalId;
+      this.onProjectMetaMutated?.(
+        projectId,
+        record.terminals.length,
+        terminalId,
+      );
     }
 
     this.emitState();

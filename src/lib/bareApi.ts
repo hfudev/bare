@@ -523,7 +523,9 @@ export function lspDidOpen(
   content: string,
   projectRoot: string | null,
 ): Promise<void> {
-  return invoke<void>("lsp_did_open", { path, language, content, projectRoot });
+  return invoke<void>("lsp_did_open", {
+    doc: { path, language, content, projectRoot },
+  });
 }
 
 export function lspDidChange(
@@ -532,7 +534,9 @@ export function lspDidChange(
   content: string,
   projectRoot: string | null,
 ): Promise<void> {
-  return invoke<void>("lsp_did_change", { path, language, content, projectRoot });
+  return invoke<void>("lsp_did_change", {
+    doc: { path, language, content, projectRoot },
+  });
 }
 
 export function lspDidSave(path: string, content: string): Promise<void> {
@@ -552,12 +556,9 @@ export function lspGotoDefinition(
   projectRoot: string | null,
 ): Promise<LspLocation[]> {
   return invoke<LspLocation[]>("lsp_goto_definition", {
-    path,
-    language,
-    content,
+    doc: { path, language, content, projectRoot },
     line,
     col,
-    projectRoot,
   });
 }
 
@@ -570,12 +571,9 @@ export function lspGotoImplementation(
   projectRoot: string | null,
 ): Promise<LspLocation[]> {
   return invoke<LspLocation[]>("lsp_goto_implementation", {
-    path,
-    language,
-    content,
+    doc: { path, language, content, projectRoot },
     line,
     col,
-    projectRoot,
   });
 }
 
@@ -588,12 +586,9 @@ export function lspFindReferences(
   projectRoot: string | null,
 ): Promise<LspLocation[]> {
   return invoke<LspLocation[]>("lsp_find_references", {
-    path,
-    language,
-    content,
+    doc: { path, language, content, projectRoot },
     line,
     col,
-    projectRoot,
   });
 }
 
@@ -606,12 +601,9 @@ export function lspCallHierarchy(
   projectRoot: string | null,
 ): Promise<LspCallHierarchy | null> {
   return invoke<LspCallHierarchy | null>("lsp_call_hierarchy", {
-    path,
-    language,
-    content,
+    doc: { path, language, content, projectRoot },
     line,
     col,
-    projectRoot,
   });
 }
 
@@ -641,4 +633,16 @@ export function basename(path: string): string {
   }
   const parts = trimmed.split(/[\\/]/);
   return parts[parts.length - 1] || path;
+}
+
+export function relativePathFrom(root: string | null, absPath: string): string {
+  if (!root) {
+    return absPath;
+  }
+  const normalizedRoot = root.replace(/\\/g, "/").replace(/\/+$/, "");
+  const normalizedAbs = absPath.replace(/\\/g, "/");
+  if (normalizedAbs.startsWith(`${normalizedRoot}/`)) {
+    return normalizedAbs.slice(normalizedRoot.length + 1);
+  }
+  return absPath;
 }

@@ -355,15 +355,10 @@ struct RawFormatterSection {
     timeout_ms: u64,
 }
 
-fn read_plugin_manifests(
-    dir: &Path,
-    kind: &str,
-    warnings: &mut Vec<String>,
-) -> Vec<(String, PathBuf, PathBuf, PluginManifest)> {
+fn load_language_manifests(dir: &Path, registry: &mut PluginRegistry) {
     let Ok(entries) = fs::read_dir(dir) else {
-        return Vec::new();
+        return;
     };
-    let mut manifests = Vec::new();
     for entry in entries.flatten() {
         let plugin_dir = entry.path();
         let manifest_path = plugin_dir.join("plugin.toml");
@@ -373,60 +368,27 @@ fn read_plugin_manifests(
         let id = plugin_dir
             .file_name()
             .and_then(|s| s.to_str())
-            .unwrap_or(kind)
+            .unwrap_or("language")
             .to_string();
         let raw = match fs::read_to_string(&manifest_path) {
             Ok(raw) => raw,
             Err(err) => {
-                warnings.push(format!("{kind} {id}: failed to read plugin.toml: {err}"));
+                registry
+                    .warnings
+                    .push(format!("language {id}: failed to read plugin.toml: {err}"));
                 continue;
             }
         };
         let manifest = match toml::from_str::<PluginManifest>(&raw) {
             Ok(manifest) => manifest,
             Err(err) => {
-                warnings.push(format!("{kind} {id}: invalid plugin.toml: {err}"));
+                registry
+                    .warnings
+                    .push(format!("language {id}: invalid plugin.toml: {err}"));
                 continue;
             }
         };
-        manifests.push((id, plugin_dir, manifest_path, manifest));
-    }
-    manifests
-}
 
-fn push_formatter(
-    registry: &mut PluginRegistry,
-    id: String,
-    fallback_langs: &[String],
-    fallback_exts: &[String],
-    fmt: RawFormatterSection,
-    manifest_path: &Path,
-) {
-    let languages = if fmt.languages.is_empty() {
-        fallback_langs.to_vec()
-    } else {
-        normalize_list(fmt.languages, false)
-    };
-    let extensions = if fmt.extensions.is_empty() {
-        fallback_exts.to_vec()
-    } else {
-        normalize_list(fmt.extensions, true)
-    };
-    registry.formatter_plugins.push(FormatterPlugin {
-        id,
-        languages,
-        extensions,
-        command: fmt.command,
-        args: fmt.args,
-        timeout_ms: fmt.timeout_ms.max(1),
-        source_path: manifest_path.display().to_string(),
-    });
-}
-
-fn load_language_manifests(dir: &Path, registry: &mut PluginRegistry) {
-    for (id, _plugin_dir, manifest_path, manifest) in
-        read_plugin_manifests(dir, "language", &mut registry.warnings)
-    {
         let mut plugin_langs = normalize_list(manifest.languages, false);
         let mut plugin_exts = normalize_list(manifest.extensions, true);
 
@@ -466,14 +428,25 @@ fn load_language_manifests(dir: &Path, registry: &mut PluginRegistry) {
         }
 
         if let Some(fmt) = manifest.formatter {
-            push_formatter(
-                registry,
-                id.clone(),
-                &plugin_langs,
-                &plugin_exts,
-                fmt,
-                &manifest_path,
-            );
+            let languages = if fmt.languages.is_empty() {
+                plugin_langs
+            } else {
+                normalize_list(fmt.languages, false)
+            };
+            let extensions = if fmt.extensions.is_empty() {
+                plugin_exts
+            } else {
+                normalize_list(fmt.extensions, true)
+            };
+            registry.formatter_plugins.push(FormatterPlugin {
+                id,
+                languages,
+                extensions,
+                command: fmt.command,
+                args: fmt.args,
+                timeout_ms: fmt.timeout_ms.max(1),
+                source_path: manifest_path.display().to_string(),
+            });
         }
     }
 }

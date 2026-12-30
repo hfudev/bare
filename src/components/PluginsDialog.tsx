@@ -1,4 +1,4 @@
-import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
+import { type FormEvent, useCallback, useRef, useState } from "react";
 
 import {
   type CatalogItemStatus,
@@ -10,6 +10,7 @@ import {
   listPluginCatalog,
   removePlugin,
 } from "../lib/bareApi";
+import { useDialogModal } from "../lib/hooks";
 
 interface PluginsDialogProps {
   open: boolean;
@@ -65,55 +66,11 @@ export function PluginsDialog({
     }
   }, []);
 
-  useEffect(() => {
-    const dialog = dialogRef.current;
-    if (!dialog) {
-      return;
-    }
-    if (open) {
-      setMessage(null);
-      setError(null);
-      if (!dialog.open) {
-        dialog.showModal();
-      }
-      void loadCatalog();
-    } else if (dialog.open) {
-      dialog.close();
-    }
-  }, [loadCatalog, open]);
-
-  // Safari/WKWebView fallback for `closedby="any"` light-dismiss.
-  useEffect(() => {
-    const dialog = dialogRef.current;
-    if (!dialog || "closedBy" in HTMLDialogElement.prototype) {
-      return;
-    }
-    const isOutside = (event: PointerEvent) => {
-      const rect = dialog.getBoundingClientRect();
-      return (
-        event.clientX < rect.left ||
-        event.clientX > rect.right ||
-        event.clientY < rect.top ||
-        event.clientY > rect.bottom
-      );
-    };
-    let pressedOutside = false;
-    const onDown = (event: PointerEvent) => {
-      pressedOutside = isOutside(event);
-    };
-    const onUp = (event: PointerEvent) => {
-      if (pressedOutside && isOutside(event)) {
-        dialog.close();
-      }
-      pressedOutside = false;
-    };
-    dialog.addEventListener("pointerdown", onDown);
-    dialog.addEventListener("pointerup", onUp);
-    return () => {
-      dialog.removeEventListener("pointerdown", onDown);
-      dialog.removeEventListener("pointerup", onUp);
-    };
-  }, []);
+  useDialogModal(dialogRef, open, () => {
+    setMessage(null);
+    setError(null);
+    void loadCatalog();
+  });
 
   const handleInstall = async (target: string, busyKey: string) => {
     setBusyId(busyKey);

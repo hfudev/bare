@@ -111,16 +111,7 @@ pub fn handle_menu_event(app: &AppHandle, id: &str) {
     let _ = app.emit(MENU_ACTION_EVENT, action);
 }
 
-/// Unminimizes, shows, and brings the main window to the foreground.
-pub fn activate_main_window(app: &AppHandle) {
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.unminimize();
-        let _ = window.show();
-        let _ = window.set_focus();
-    }
-}
-
 /// Restores the main window when the user clicks the Dock icon.
 pub fn handle_reopen(app: &AppHandle, _has_visible_windows: bool) {
-    activate_main_window(app);
+    crate::activate_main_window(app);
 }

@@ -18,6 +18,7 @@ import {
   listDirectory,
   renamePath,
 } from "../lib/bareApi";
+import { copyToClipboard, useDismissMenu } from "../lib/hooks";
 
 interface FileTreeProps {
   projectRoot: string | null;
@@ -54,12 +55,6 @@ interface VisibleNode {
 function parentDirOf(relPath: string): string {
   const idx = relPath.lastIndexOf("/");
   return idx < 0 ? "" : relPath.slice(0, idx);
-}
-
-function copyTextToClipboard(text: string): void {
-  if (navigator.clipboard?.writeText) {
-    void navigator.clipboard.writeText(text).catch(() => {});
-  }
 }
 
 export function FileTree({
@@ -136,40 +131,7 @@ export function FileTree({
     }
   }, [inlineAction]);
 
-  // Dismiss the right-click context menu on outside click, Escape, scroll, or blur.
-  useEffect(() => {
-    if (!contextMenu) {
-      return;
-    }
-    const close = () => setContextMenu(null);
-    const onPointerDown = (event: PointerEvent) => {
-      if (
-        menuRef.current &&
-        event.target instanceof Node &&
-        menuRef.current.contains(event.target)
-      ) {
-        return;
-      }
-      close();
-    };
-    const onKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopPropagation();
-        close();
-      }
-    };
-    window.addEventListener("pointerdown", onPointerDown, true);
-    window.addEventListener("keydown", onKeyDown, true);
-    window.addEventListener("scroll", close, true);
-    window.addEventListener("blur", close);
-    return () => {
-      window.removeEventListener("pointerdown", onPointerDown, true);
-      window.removeEventListener("keydown", onKeyDown, true);
-      window.removeEventListener("scroll", close, true);
-      window.removeEventListener("blur", close);
-    };
-  }, [contextMenu]);
+  useDismissMenu(Boolean(contextMenu), menuRef, () => setContextMenu(null), true);
 
   const handleRefresh = useCallback(async () => {
     if (!projectRoot) {
@@ -659,7 +621,7 @@ export function FileTree({
                 onClick={() => {
                   const rel = contextMenu.entry!.rel_path;
                   setContextMenu(null);
-                  copyTextToClipboard(rel);
+                  copyToClipboard(rel);
                 }}
               >
                 <span>Copy Relative Path</span>

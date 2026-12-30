@@ -6,8 +6,10 @@ import {
   type LspCallHierarchy,
   type LspDiagnostic,
   type LspLocation,
+  relativePathFrom,
   type ThemePlugin,
 } from "../lib/bareApi";
+import { copyToClipboard, useDismissMenu } from "../lib/hooks";
 import { CodeMirrorEditor, type JumpTarget } from "./CodeMirrorEditor";
 
 export interface EditorTab {
@@ -68,18 +70,6 @@ interface EditorPanelProps {
   onCloseLspPanel: () => void;
 }
 
-function relativeDisplay(root: string | null, absPath: string): string {
-  if (!root) {
-    return absPath;
-  }
-  const normalizedRoot = root.replace(/\\/g, "/").replace(/\/+$/, "");
-  const normalizedAbs = absPath.replace(/\\/g, "/");
-  if (normalizedAbs.startsWith(`${normalizedRoot}/`)) {
-    return normalizedAbs.slice(normalizedRoot.length + 1);
-  }
-  return absPath;
-}
-
 export function EditorPanel({
   projectName,
   projectRoot,
@@ -129,37 +119,7 @@ export function EditorPanel({
   const callHierarchy =
     lspPanel?.kind === "call-hierarchy" ? lspPanel.data : null;
 
-  useEffect(() => {
-    if (!tabMenu) {
-      return;
-    }
-    const close = () => setTabMenu(null);
-    const onPointerDown = (event: PointerEvent) => {
-      if (
-        tabMenuRef.current &&
-        event.target instanceof Node &&
-        tabMenuRef.current.contains(event.target)
-      ) {
-        return;
-      }
-      close();
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopPropagation();
-        close();
-      }
-    };
-    window.addEventListener("pointerdown", onPointerDown, true);
-    window.addEventListener("keydown", onKeyDown, true);
-    window.addEventListener("blur", close);
-    return () => {
-      window.removeEventListener("pointerdown", onPointerDown, true);
-      window.removeEventListener("keydown", onKeyDown, true);
-      window.removeEventListener("blur", close);
-    };
-  }, [tabMenu]);
+  useDismissMenu(Boolean(tabMenu), tabMenuRef, () => setTabMenu(null));
 
   // Default to whichever side has entries when a new call hierarchy opens.
   useEffect(() => {
@@ -444,7 +404,7 @@ export function EditorPanel({
               </div>
             ) : (
               hierarchyItems.map((item, idx) => {
-                const rel = relativeDisplay(projectRoot, item.path);
+                const rel = relativePathFrom(projectRoot, item.path);
                 return (
                   <button
                     key={`${item.path}:${item.line}:${item.col}:${idx}`}
@@ -497,7 +457,7 @@ export function EditorPanel({
               <div className="call-hierarchy-empty">No locations found.</div>
             ) : (
               lspPanel.locations.map((item, idx) => {
-                const rel = relativeDisplay(projectRoot, item.path);
+                const rel = relativePathFrom(projectRoot, item.path);
                 return (
                   <button
                     key={`${item.path}:${item.line}:${item.col}:${idx}`}
@@ -573,9 +533,7 @@ export function EditorPanel({
             onClick={() => {
               const rel = tabMenu.tab.relPath;
               setTabMenu(null);
-              if (navigator.clipboard?.writeText) {
-                void navigator.clipboard.writeText(rel).catch(() => {});
-              }
+              copyToClipboard(rel);
             }}
           >
             <span>Copy Relative Path</span>
