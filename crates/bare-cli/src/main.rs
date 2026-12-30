@@ -99,10 +99,12 @@ enum PluginCommand {
 
 #[derive(Debug, Subcommand)]
 enum ServerCommand {
-    /// Start bare-server if it is not already running.
+    /// Start bare-server if it is not already running (auto-restarts stale builds).
     Start,
     /// Stop the running bare-server daemon.
     Stop,
+    /// Restart bare-server using the current binary.
+    Restart,
 }
 
 /// Parses `bare .` or `bare file[:line[:col]]` while preserving literal paths containing colons.
@@ -342,9 +344,15 @@ fn run(cli: Cli) -> Result<(), String> {
                 println!("{text}");
             } else {
                 println!("version: {}", status.version);
+                if status.protocol_version > 0 {
+                    println!("protocol: {}", status.protocol_version);
+                }
                 println!("pid: {}", status.pid);
                 println!("uptime_ms: {}", status.uptime_ms);
                 println!("socket: {}", status.socket_path);
+                if let Some(ref path) = status.executable_path {
+                    println!("binary: {path}");
+                }
                 println!("projects: {}", status.project_count);
                 println!("terminals: {}", status.terminal_count);
             }
@@ -396,17 +404,30 @@ fn run(cli: Cli) -> Result<(), String> {
         }
         Command::Server { action } => match action {
             ServerCommand::Start => {
-                if let Ok(existing) = client::status(&endpoint) {
-                    println!(
-                        "bare-server already running (pid {}, socket {})",
-                        existing.pid, existing.socket_path
-                    );
-                } else {
-                    let started = client::ensure_server(&endpoint).map_err(|err| err.to_string())?;
-                    println!(
-                        "bare-server started (pid {}, socket {})",
-                        started.pid, started.socket_path
-                    );
+                let result =
+                    client::ensure_server_detailed(&endpoint).map_err(|err| err.to_string())?;
+                match result.action {
+                    client::ServerAction::Reused => {
+                        println!(
+                            "bare-server already running (pid {}, socket {})",
+                            result.status.pid, result.status.socket_path
+                        );
+                    }
+                    client::ServerAction::Started => {
+                        println!(
+                            "bare-server started (pid {}, socket {})",
+                            result.status.pid, result.status.socket_path
+                        );
+                    }
+                    client::ServerAction::Restarted {
+                        previous_pid,
+                        previous_version,
+                    } => {
+                        println!(
+                            "bare-server restarted (v{previous_version} pid {previous_pid} -> v{} pid {}, socket {})",
+                            result.status.version, result.status.pid, result.status.socket_path
+                        );
+                    }
                 }
             }
             ServerCommand::Stop => {
@@ -417,6 +438,14 @@ fn run(cli: Cli) -> Result<(), String> {
                 } else {
                     println!("bare-server is not running");
                 }
+            }
+            ServerCommand::Restart => {
+                let restarted =
+                    client::restart_server(&endpoint).map_err(|err| err.to_string())?;
+                println!(
+                    "bare-server restarted (v{} pid {}, socket {})",
+                    restarted.version, restarted.pid, restarted.socket_path
+                );
             }
         },
         Command::Plugin { action } => match action {
@@ -664,6 +693,15 @@ mod tests {
                 install: true,
                 json: true,
                 ..
+            })
+        ));
+
+        let srv_restart =
+            Cli::try_parse_from(["bare", "server", "restart"]).expect("parse server restart");
+        assert!(matches!(
+            srv_restart.command,
+            Some(Command::Server {
+                action: ServerCommand::Restart
             })
         ));
     }

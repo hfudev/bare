@@ -270,6 +270,10 @@ mod tests {
                 socket_path: "/tmp/bare-501/server.sock".into(),
                 project_count: 1,
                 terminal_count: 3,
+                protocol_version: 1,
+                binary_fingerprint: Some("10:abc".into()),
+                executable_path: Some("/Applications/Bare.app/Contents/MacOS/bare-server".into()),
+                binary_mtime_ms: Some(1_700_000_000_000),
             }),
             Response::ShuttingDown,
             Response::Projects {

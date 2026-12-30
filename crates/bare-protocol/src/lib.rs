@@ -12,8 +12,8 @@ use std::path::{Path, PathBuf};
 pub use endpoint::{Endpoint, EndpointError, SOCKET_ENV_VAR, UNIX_MAX_SUN_PATH_BYTES};
 pub use frame::{FrameError, MAX_FRAME_BYTES, read_frame, write_frame};
 pub use message::{
-    OpenTarget, ProjectInfo, Request, Response, ServerStatus, TerminalColor, TerminalInfo,
-    TerminalLine, TerminalSnapshot, TerminalSpan,
+    OpenTarget, PROTOCOL_VERSION, ProjectInfo, Request, Response, ServerStatus, TerminalColor,
+    TerminalInfo, TerminalLine, TerminalSnapshot, TerminalSpan,
 };
 
 /// Expands a leading `~` or `~/` (and `~\` on Windows) against the current user's home directory.

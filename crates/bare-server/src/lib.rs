@@ -4,6 +4,7 @@ pub mod state;
 pub mod terminal;
 pub mod vt;
 
+use std::env;
 use std::fs;
 use std::io;
 use std::path::PathBuf;
@@ -11,7 +12,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bare_protocol::frame::{read_frame_async, write_frame_async};
-use bare_protocol::{Endpoint, EndpointError, Request, Response, ServerStatus};
+use bare_protocol::{
+    Endpoint, EndpointError, PROTOCOL_VERSION, Request, Response, ServerStatus,
+};
 use interprocess::local_socket::tokio::{Listener as TokioListener, Stream as TokioStream};
 use interprocess::local_socket::traits::tokio::Listener as _;
 use interprocess::local_socket::{ListenerOptions, Stream as SyncStream, prelude::*};
@@ -39,6 +42,33 @@ pub enum ServerError {
 struct ShutdownRequest {
     listener_dropped: oneshot::Sender<()>,
     ack_flushed: oneshot::Receiver<()>,
+}
+
+#[derive(Debug, Clone)]
+struct ServerIdentity {
+    binary_fingerprint: Option<String>,
+    executable_path: Option<String>,
+    binary_mtime_ms: Option<u64>,
+}
+
+impl ServerIdentity {
+    fn capture() -> Self {
+        let executable = env::current_exe()
+            .ok()
+            .map(|p| fs::canonicalize(&p).unwrap_or(p));
+        let binary_fingerprint = executable
+            .as_deref()
+            .and_then(|p| bare_protocol::client::binary_fingerprint(p).ok());
+        let binary_mtime_ms = executable
+            .as_deref()
+            .and_then(bare_protocol::client::file_mtime_ms);
+        let executable_path = executable.map(|p| p.display().to_string());
+        Self {
+            binary_fingerprint,
+            executable_path,
+            binary_mtime_ms,
+        }
+    }
 }
 
 /// Binds the async local socket listener after safely removing any stale Unix socket file.
@@ -97,6 +127,7 @@ fn prepare_unix_socket_path(endpoint: &Endpoint, path: &std::path::Path) -> Resu
 /// Runs the async IPC accept loop until a client sends [`Request::Shutdown`].
 pub async fn run_server(endpoint: Endpoint) -> Result<(), ServerError> {
     let started_at = Instant::now();
+    let identity = Arc::new(ServerIdentity::capture());
     let mut listener = Some(bind_listener(&endpoint)?);
     let state = Arc::new(ServerState::load(&endpoint));
     let (shutdown_tx, mut shutdown_rx) = mpsc::channel::<ShutdownRequest>(1);
@@ -112,13 +143,22 @@ pub async fn run_server(endpoint: Endpoint) -> Result<(), ServerError> {
                 };
 
                 let endpoint = endpoint.clone();
+                let identity = Arc::clone(&identity);
                 let state = Arc::clone(&state);
                 let shutdown_tx = shutdown_tx.clone();
                 let stop_rx = stop_watch_rx.clone();
 
                 tokio::spawn(async move {
-                    handle_connection(stream, endpoint, started_at, state, shutdown_tx, stop_rx)
-                        .await;
+                    handle_connection(
+                        stream,
+                        endpoint,
+                        started_at,
+                        identity,
+                        state,
+                        shutdown_tx,
+                        stop_rx,
+                    )
+                    .await;
                 });
             }
             req = shutdown_rx.recv() => {
@@ -150,6 +190,7 @@ async fn handle_connection(
     stream: TokioStream,
     endpoint: Endpoint,
     started_at: Instant,
+    identity: Arc<ServerIdentity>,
     state: Arc<ServerState>,
     shutdown_tx: mpsc::Sender<ShutdownRequest>,
     mut stop_rx: watch::Receiver<bool>,
@@ -211,7 +252,7 @@ async fn handle_connection(
             stream_gui_events(&mut reader, &mut writer, state, &mut stop_rx).await;
         }
         other => {
-            let response = dispatch_request(other, &endpoint, started_at, &state);
+            let response = dispatch_request(other, &endpoint, started_at, &identity, &state);
             let _ = write_frame_async(&mut writer, &response).await;
         }
     }
@@ -221,6 +262,7 @@ fn dispatch_request(
     request: Request,
     endpoint: &Endpoint,
     started_at: Instant,
+    identity: &ServerIdentity,
     state: &ServerState,
 ) -> Response {
     match request {
@@ -234,6 +276,10 @@ fn dispatch_request(
                 socket_path: endpoint.display_path(),
                 project_count,
                 terminal_count,
+                protocol_version: PROTOCOL_VERSION,
+                binary_fingerprint: identity.binary_fingerprint.clone(),
+                executable_path: identity.executable_path.clone(),
+                binary_mtime_ms: identity.binary_mtime_ms,
             })
         }
         Request::ListProjects => Response::Projects {

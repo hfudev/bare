@@ -45,18 +45,32 @@ impl Endpoint {
 
     /// Returns the short per-user default endpoint.
     ///
-    /// On Unix we intentionally use `/tmp/bare-<euid>/server.sock` instead of `$TMPDIR` or
-    /// `$HOME` because macOS `$TMPDIR` paths under `/var/folders/...` can push sockets close to
-    /// or past the 104-byte `sun_path` limit.
+    /// On Unix we intentionally use `/tmp/bare-<euid>/server.sock` (or `/tmp/bare-<euid>-dev/server.sock`
+    /// for debug builds) instead of `$TMPDIR` or `$HOME` because macOS `$TMPDIR` paths under
+    /// `/var/folders/...` can push sockets close to or past the 104-byte `sun_path` limit.
     pub fn default_endpoint() -> Result<Self, EndpointError> {
         #[cfg(unix)]
         {
             let uid = unsafe { libc::geteuid() };
-            Self::from_path(format!("/tmp/bare-{uid}/server.sock"))
+            #[cfg(debug_assertions)]
+            {
+                Self::from_path(format!("/tmp/bare-{uid}-dev/server.sock"))
+            }
+            #[cfg(not(debug_assertions))]
+            {
+                Self::from_path(format!("/tmp/bare-{uid}/server.sock"))
+            }
         }
         #[cfg(windows)]
         {
-            Ok(Self::Namespaced("bare-server".into()))
+            #[cfg(debug_assertions)]
+            {
+                Ok(Self::Namespaced("bare-server-dev".into()))
+            }
+            #[cfg(not(debug_assertions))]
+            {
+                Ok(Self::Namespaced("bare-server".into()))
+            }
         }
     }
 

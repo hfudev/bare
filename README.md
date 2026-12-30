@@ -6,13 +6,13 @@ A minimalist, macOS-first code editor with persistent daemon-backed terminals, d
 
 - `crates/bare-protocol`: shared IPC message types, NDJSON framing, cross-platform local socket endpoint resolution, and client helpers.
 - `crates/bare-server`: async background daemon owning persistent `portable-pty` + `vt100` terminal sessions and CLI-to-GUI handoff routing.
-- `crates/bare-cli`: `bare` CLI (`bare .`, `bare file:line:col`, `ping`, `status`, `projects`, `open`, `server start`, `server stop`).
+- `crates/bare-cli`: `bare` CLI (`bare .`, `bare file:line:col`, `ping`, `status`, `projects`, `open`, `server start|stop|restart`).
 - `src-tauri/`: Tauri v2 desktop wrapper with `.gitignore`-aware workspace/search, declarative plugin loader (themes, LSP, external CLI formatters), navigation-only Rust LSP client (definition & call hierarchy), 2-tier CLI formatter, and a thin `#[cfg(target_os = "macos")]` layer.
 - `src/`: Vite, React, and TypeScript UI with CodeMirror 6 and a lightweight DOM terminal viewport (`TerminalView.tsx`).
 
 ## CLI & Key Shortcuts
 
-- `bare .` / `bare path/to/file.rs:42:7`: opens the directory or file in the running GUI window (auto-starting `bare-server` and launching the app if needed).
+- `bare .` / `bare path/to/file.rs:42:7`: opens the directory or file in the running GUI window (auto-starting or auto-restarting a stale `bare-server` and launching the app if needed). Use `bare server restart` to restart the daemon manually. When a newer/rebuilt app or CLI connects, `bare-server` restarts automatically using binary fingerprint/protocol/version checks (open project metadata persists across restart, while active terminal shells terminate during daemon replacement). Debug/dev builds default to `/tmp/bare-<uid>-dev/server.sock`, isolated from packaged release builds at `/tmp/bare-<uid>/server.sock` (override either with `BARE_SOCKET`).
 - `Mod+,` settings, `Mod+1..9` / `Mod+↑/↓` switch project, `Mod+Shift+1..9` switch terminal, `Mod+Alt+←/→` switch adjacent tab (editor, sidebar, or terminal).
 - `Ctrl+Shift+~` toggle terminal panel, `Mod+T` new terminal (when focused), `Mod+W` close active tab/terminal, `Mod+Shift+T` reopen closed tab, `Mod+Shift+W` close window.
 - `Mod+P` quick open (`:line` to jump in active file), `Mod+S` format & save, `Mod+F` / `Mod+Alt+F` find & replace in file, `Mod+Shift+F` find in project, `Mod+G` / `Mod+Shift+G` next/previous match, `Mod+D` multi-cursor, `Mod+=` / `Mod+-` / `Mod+0` zoom font size.

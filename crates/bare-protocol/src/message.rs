@@ -1,5 +1,8 @@
 use serde::{Deserialize, Serialize};
 
+/// Monotonic IPC protocol version exchanged in [`ServerStatus`] during client handshake.
+pub const PROTOCOL_VERSION: u32 = 1;
+
 /// Messages sent from clients (`bare` CLI or the desktop shell) to `bare-server`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -104,6 +107,14 @@ pub struct ServerStatus {
     pub socket_path: String,
     pub project_count: usize,
     pub terminal_count: usize,
+    #[serde(default)]
+    pub protocol_version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binary_fingerprint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub executable_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binary_mtime_ms: Option<u64>,
 }
 
 /// Metadata for a project registered with `bare-server`.

@@ -312,12 +312,11 @@ async fn run_gui_handoff_listener(app: AppHandle) {
             tokio::time::sleep(Duration::from_secs(1)).await;
             continue;
         };
+        let ep = endpoint.clone();
+        let _ = tauri::async_runtime::spawn_blocking(move || client::ensure_server(&ep)).await;
         let stream = match connect_tokio(&endpoint).await {
             Ok(stream) => stream,
             Err(_) => {
-                let ep = endpoint.clone();
-                let _ = tauri::async_runtime::spawn_blocking(move || client::ensure_server(&ep))
-                    .await;
                 tokio::time::sleep(Duration::from_millis(500)).await;
                 continue;
             }

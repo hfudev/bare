@@ -13,6 +13,10 @@ export interface ServerStatus {
   socket_path: string;
   project_count: number;
   terminal_count: number;
+  protocol_version?: number;
+  binary_fingerprint?: string | null;
+  executable_path?: string | null;
+  binary_mtime_ms?: number | null;
 }
 
 export interface ProjectInfo {
