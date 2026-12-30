@@ -1,6 +1,6 @@
 cask "bare" do
-  version "0.3.0"
-  sha256 "cd4174d8753bf8535c2ac84a6aaae76a5d7ebca05c313581447ed1ceae5a92c8"
+  version "0.4.0"
+  sha256 "b28b926396a82d14a5cf5136a8feb08c514ec2db30c4df2a22507f91c46e55d7"
 
   url "https://github.com/hfudev/bare/releases/download/v#{version}/Bare-macos-arm64.dmg"
   name "Bare"
