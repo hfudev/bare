@@ -1,10 +1,10 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
-export const TERMINAL_SNAPSHOT_EVENT = "bare://terminal-snapshot";
-export const OPEN_TARGET_EVENT = "bare://open-target";
-export const MENU_ACTION_EVENT = "bare://menu-action";
-export const LSP_DIAGNOSTICS_EVENT = "bare://lsp-diagnostics";
+const TERMINAL_SNAPSHOT_EVENT = "bare://terminal-snapshot";
+const OPEN_TARGET_EVENT = "bare://open-target";
+const MENU_ACTION_EVENT = "bare://menu-action";
+const LSP_DIAGNOSTICS_EVENT = "bare://lsp-diagnostics";
 
 export interface ServerStatus {
   version: string;

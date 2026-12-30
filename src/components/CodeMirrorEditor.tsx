@@ -78,7 +78,6 @@ interface CodeMirrorEditorProps {
   onCursorPosChange?: (pos: { line: number; col: number }) => void;
   onToggleWordWrap?: () => void;
   onChange: (tabId: string, nextContent: string) => void;
-  onSave: (tabId: string) => void;
   onGotoLocation: (location: LspLocation) => void;
   onShowLocations: (
     title: string,
@@ -394,7 +393,6 @@ export function CodeMirrorEditor({
   onCursorPosChange,
   onToggleWordWrap,
   onChange,
-  onSave,
   onGotoLocation,
   onShowLocations,
   onCallHierarchy,
@@ -415,7 +413,6 @@ export function CodeMirrorEditor({
   const onCursorPosChangeRef = useRef(onCursorPosChange);
   const onToggleWordWrapRef = useRef(onToggleWordWrap);
   const onChangeRef = useRef(onChange);
-  const onSaveRef = useRef(onSave);
   const onGotoLocationRef = useRef(onGotoLocation);
   const onShowLocationsRef = useRef(onShowLocations);
   const onCallHierarchyRef = useRef(onCallHierarchy);
@@ -450,7 +447,6 @@ export function CodeMirrorEditor({
   onCursorPosChangeRef.current = onCursorPosChange;
   onToggleWordWrapRef.current = onToggleWordWrap;
   onChangeRef.current = onChange;
-  onSaveRef.current = onSave;
   onGotoLocationRef.current = onGotoLocation;
   onShowLocationsRef.current = onShowLocations;
   onCallHierarchyRef.current = onCallHierarchy;
@@ -820,13 +816,6 @@ export function CodeMirrorEditor({
         editorThemeExtension(isDark, activeTheme),
       ),
       keymap.of([
-        {
-          key: "Mod-s",
-          run: () => {
-            onSaveRef.current(activeTabIdRef.current);
-            return true;
-          },
-        },
         {
           key: "Mod-b",
           run: (view) => {

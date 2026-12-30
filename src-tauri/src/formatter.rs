@@ -78,13 +78,8 @@ pub struct FormatResult {
     pub warning: Option<String>,
 }
 
-/// Resolves `~/.config/bare` (honoring `BARE_CONFIG_DIR` and `XDG_CONFIG_HOME` overrides).
-pub fn config_dir() -> PathBuf {
-    bare_protocol::plugins::config_dir()
-}
-
 pub fn settings_path() -> PathBuf {
-    config_dir().join("settings.json")
+    bare_protocol::plugins::config_dir().join("settings.json")
 }
 
 fn load_settings_from(path: &Path) -> (EditorSettings, Option<String>) {

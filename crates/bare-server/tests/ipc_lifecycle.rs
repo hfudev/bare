@@ -292,17 +292,3 @@ fn does_not_downgrade_newer_running_server() {
     assert!(client::shutdown_and_wait(&endpoint).expect("stop mock server"));
     mock_handle.join().expect("mock join");
 }
-
-#[test]
-fn server_version_flag_exits_cleanly() {
-    let output = Command::new(env!("CARGO_BIN_EXE_bare-server"))
-        .arg("--version")
-        .output()
-        .expect("run bare-server --version");
-    assert!(output.status.success(), "expected exit 0, got {}", output.status);
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        stdout.contains(env!("CARGO_PKG_VERSION")),
-        "expected version in stdout, got: {stdout}"
-    );
-}

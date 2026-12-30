@@ -11,13 +11,7 @@ export interface KeyLikeEvent {
   shiftKey: boolean;
 }
 
-export type ScrollDirection =
-  | "top"
-  | "bottom"
-  | "page-up"
-  | "page-down"
-  | "line-up"
-  | "line-down";
+export type ScrollDirection = "top" | "bottom" | "page-up" | "page-down";
 
 export type TerminalAction =
   | { type: "clear" }

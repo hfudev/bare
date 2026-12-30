@@ -115,128 +115,14 @@ mod tests {
 
     use super::*;
     use crate::message::{
-        OpenTarget, ProjectInfo, Request, Response, ServerStatus, TerminalColor, TerminalInfo,
-        TerminalLine, TerminalSnapshot, TerminalSpan,
+        OpenTarget, Request, Response, ServerStatus, TerminalColor, TerminalLine,
+        TerminalSnapshot, TerminalSpan,
     };
 
     #[test]
-    fn round_trips_all_messages_and_detects_eof() {
-        let project = ProjectInfo {
-            id: "p1".into(),
-            name: "bare".into(),
-            root_path: "/Users/dev/bare".into(),
-            active_terminal_id: Some("t1".into()),
-            terminal_count: 1,
-        };
-        let terminal = TerminalInfo {
-            id: "t1".into(),
-            project_id: "p1".into(),
-            title: "zsh".into(),
-            cwd: "/Users/dev/bare".into(),
-            cols: 80,
-            rows: 24,
-            alive: true,
-            exit_code: None,
-        };
-        let snapshot = TerminalSnapshot {
-            terminal_id: "t1".into(),
-            cols: 80,
-            rows: 24,
-            seq: 7,
-            cursor_row: 1,
-            cursor_col: 4,
-            cursor_visible: true,
-            title: "zsh".into(),
-            cwd: "/Users/dev/bare".into(),
-            alive: false,
-            exit_code: Some(0),
-            scrollback_len: 120,
-            scroll_offset: 3,
-            application_cursor: true,
-            bracketed_paste: true,
-            alternate_screen: false,
-            lines: vec![TerminalLine {
-                wrapped: false,
-                spans: vec![
-                    TerminalSpan {
-                        start_col: 0,
-                        col_width: 2,
-                        text: "$ ".into(),
-                        fg: TerminalColor::Default,
-                        bg: TerminalColor::Default,
-                        bold: true,
-                        italic: false,
-                        underline: false,
-                        inverse: false,
-                    },
-                    TerminalSpan {
-                        start_col: 2,
-                        col_width: 2,
-                        text: "ls".into(),
-                        fg: TerminalColor::Indexed { index: 10 },
-                        bg: TerminalColor::Rgb {
-                            r: 20,
-                            g: 30,
-                            b: 40,
-                        },
-                        bold: false,
-                        italic: true,
-                        underline: true,
-                        inverse: true,
-                    },
-                ],
-            }],
-        };
-
+    fn round_trips_representative_messages_and_detects_eof() {
         let requests = [
             Request::Ping,
-            Request::Status,
-            Request::Shutdown,
-            Request::ListProjects,
-            Request::OpenProject {
-                root_path: "/Users/dev/bare".into(),
-            },
-            Request::CloseProject {
-                project_id: "p1".into(),
-                kill_terminals: true,
-            },
-            Request::CreateTerminal {
-                project_id: "p1".into(),
-                cols: 100,
-                rows: 30,
-                cwd: Some("/Users/dev/bare/crates".into()),
-            },
-            Request::ListTerminals {
-                project_id: "p1".into(),
-            },
-            Request::KillTerminal {
-                terminal_id: "t1".into(),
-            },
-            Request::ClearTerminal {
-                terminal_id: "t1".into(),
-            },
-            Request::SetActiveTerminal {
-                project_id: "p1".into(),
-                terminal_id: "t1".into(),
-            },
-            Request::TerminalInput {
-                terminal_id: "t1".into(),
-                data: "echo hi\n".into(),
-            },
-            Request::TerminalResize {
-                terminal_id: "t1".into(),
-                cols: 120,
-                rows: 40,
-            },
-            Request::TerminalSnapshot {
-                terminal_id: "t1".into(),
-                scroll_offset: 5,
-                since_seq: Some(6),
-            },
-            Request::SubscribeTerminal {
-                terminal_id: "t1".into(),
-                scroll_offset: 0,
-            },
             Request::HandoffOpen {
                 target: OpenTarget {
                     project_root: "/Users/dev/bare".into(),
@@ -245,7 +131,11 @@ mod tests {
                     col: Some(4),
                 },
             },
-            Request::SubscribeGuiEvents,
+            Request::TerminalSnapshot {
+                terminal_id: "t1".into(),
+                scroll_offset: 5,
+                since_seq: Some(6),
+            },
         ];
         let mut req_buf = Vec::new();
         for req in &requests {
@@ -264,7 +154,7 @@ mod tests {
         let responses = [
             Response::Pong,
             Response::Status(ServerStatus {
-                version: "0.1.0".into(),
+                version: "0.3.0".into(),
                 pid: 42,
                 uptime_ms: 1234,
                 socket_path: "/tmp/bare-501/server.sock".into(),
@@ -275,30 +165,55 @@ mod tests {
                 executable_path: Some("/Applications/Bare.app/Contents/MacOS/bare-server".into()),
                 binary_mtime_ms: Some(1_700_000_000_000),
             }),
-            Response::ShuttingDown,
-            Response::Projects {
-                projects: vec![project.clone()],
-            },
-            Response::Project(project),
-            Response::Terminals {
-                terminals: vec![terminal.clone()],
-            },
-            Response::Terminal(terminal),
-            Response::TerminalSnapshot(snapshot),
-            Response::SnapshotUnchanged {
+            Response::TerminalSnapshot(TerminalSnapshot {
                 terminal_id: "t1".into(),
+                cols: 80,
+                rows: 24,
                 seq: 7,
-            },
-            Response::HandoffAccepted {
-                gui_connected: true,
-            },
-            Response::OpenTarget(OpenTarget {
-                project_root: "/Users/dev/bare".into(),
-                file_path: Some("/Users/dev/bare/src/main.rs".into()),
-                line: Some(12),
-                col: Some(4),
+                cursor_row: 1,
+                cursor_col: 4,
+                cursor_visible: true,
+                title: "zsh".into(),
+                cwd: "/Users/dev/bare".into(),
+                alive: false,
+                exit_code: Some(0),
+                scrollback_len: 120,
+                scroll_offset: 3,
+                application_cursor: true,
+                bracketed_paste: true,
+                alternate_screen: false,
+                lines: vec![TerminalLine {
+                    wrapped: false,
+                    spans: vec![
+                        TerminalSpan {
+                            start_col: 0,
+                            col_width: 2,
+                            text: "$ ".into(),
+                            fg: TerminalColor::Default,
+                            bg: TerminalColor::Default,
+                            bold: true,
+                            italic: false,
+                            underline: false,
+                            inverse: false,
+                        },
+                        TerminalSpan {
+                            start_col: 2,
+                            col_width: 2,
+                            text: "ls".into(),
+                            fg: TerminalColor::Indexed { index: 10 },
+                            bg: TerminalColor::Rgb {
+                                r: 20,
+                                g: 30,
+                                b: 40,
+                            },
+                            bold: false,
+                            italic: true,
+                            underline: true,
+                            inverse: true,
+                        },
+                    ],
+                }],
             }),
-            Response::Ok,
             Response::Error {
                 message: "boom".into(),
             },

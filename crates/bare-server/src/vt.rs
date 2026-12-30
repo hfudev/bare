@@ -168,7 +168,7 @@ struct SpanStyle {
 ///
 /// Adjacent single-column cells with identical attributes are merged so snapshots stay small.
 /// Wide cells (CJK/emoji) and multi-codepoint grapheme clusters are emitted as standalone spans
-/// so the Canvas renderer keeps exact column alignment without measuring combined strings.
+/// so the terminal grid keeps exact column alignment without measuring combined strings.
 pub fn encode_screen_lines(screen: &Screen) -> Vec<TerminalLine> {
     let (rows, cols) = screen.size();
     let row_count = rows.get();

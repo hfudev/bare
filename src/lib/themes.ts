@@ -7,7 +7,6 @@ const MANAGED_CSS_VARS = [
   "--bg-app",
   "--bg-pane",
   "--bg-subtle",
-  "--bg-banner",
   "--fg-primary",
   "--fg-secondary",
   "--fg-muted",

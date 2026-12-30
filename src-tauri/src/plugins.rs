@@ -9,8 +9,6 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::formatter;
-
 const DEFAULT_TIMEOUT_MS: u64 = 5_000;
 
 fn default_timeout_ms() -> u64 {
@@ -125,16 +123,11 @@ fn matches_target(languages: &[String], extensions: &[String], lang: &str, ext: 
     false
 }
 
-/// Resolves the declarative plugin root (`~/.config/bare/plugins/`).
-pub fn plugins_dir() -> PathBuf {
-    formatter::config_dir().join("plugins")
-}
-
 /// Loads all declarative plugins from the default user plugin directory, seeding built-in
 /// language manifests once on first run.
 pub fn load_plugins() -> PluginRegistry {
     let _ = bare_protocol::plugins::ensure_default_language_plugins();
-    load_plugins_from(&plugins_dir())
+    load_plugins_from(&bare_protocol::plugins::plugins_dir())
 }
 
 /// Loads all declarative plugins from `root`, collecting non-fatal warnings for invalid files.

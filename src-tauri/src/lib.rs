@@ -906,7 +906,8 @@ mod tests {
         let state = SubscriptionState::default();
         assert_eq!(state.current_generation(), 0);
 
-        let (cancelled_tx, cancelled_rx) = oneshot::channel::<()>();
+        let (cancelled_1_tx, cancelled_1_rx) = oneshot::channel::<()>();
+        let (cancelled_2_tx, cancelled_2_rx) = oneshot::channel::<()>();
         struct DropSignal(Option<oneshot::Sender<()>>);
         impl Drop for DropSignal {
             fn drop(&mut self) {
@@ -920,7 +921,7 @@ mod tests {
         let gen_1 = state.replace(|expected_gen, generation| {
             captured_gen_1 = expected_gen;
             assert!(is_current_generation(&generation, expected_gen));
-            let signal = DropSignal(Some(cancelled_tx));
+            let signal = DropSignal(Some(cancelled_1_tx));
             Some(tauri::async_runtime::spawn(async move {
                 let _signal = signal;
                 std::future::pending::<()>().await;
@@ -935,13 +936,15 @@ mod tests {
             assert!(is_current_generation(&generation, 2));
             assert!(!is_current_generation(&generation, gen_1));
             gen_1_arc = Some(generation);
+            let signal = DropSignal(Some(cancelled_2_tx));
             Some(tauri::async_runtime::spawn(async move {
+                let _signal = signal;
                 std::future::pending::<()>().await;
             }))
         });
         assert_eq!(gen_2, 2);
         assert_eq!(state.current_generation(), 2);
-        tokio::time::timeout(Duration::from_secs(1), cancelled_rx)
+        tokio::time::timeout(Duration::from_secs(1), cancelled_1_rx)
             .await
             .expect("previous task should abort promptly")
             .expect("drop signal sender should fire");
@@ -953,44 +956,13 @@ mod tests {
         let gen_3 = state.replace(|_, _| None);
         assert_eq!(gen_3, 3);
         assert_eq!(state.current_generation(), 3);
+        tokio::time::timeout(Duration::from_secs(1), cancelled_2_rx)
+            .await
+            .expect("clearing subscription should abort active task")
+            .expect("drop signal sender should fire");
         assert!(!is_current_generation(
             gen_1_arc.as_ref().expect("captured arc"),
             gen_2
         ));
-    }
-
-    #[tokio::test]
-    async fn subscription_replace_none_aborts_active_task_and_invalidates_generation() {
-        let state = SubscriptionState::default();
-        let (done_tx, done_rx) = oneshot::channel::<()>();
-        struct DropNotify(Option<oneshot::Sender<()>>);
-        impl Drop for DropNotify {
-            fn drop(&mut self) {
-                if let Some(tx) = self.0.take() {
-                    let _ = tx.send(());
-                }
-            }
-        }
-
-        let mut shared_gen = None;
-        let notify = DropNotify(Some(done_tx));
-        let active_gen = state.replace(|_expected_gen, generation| {
-            shared_gen = Some(Arc::clone(&generation));
-            Some(tauri::async_runtime::spawn(async move {
-                let _notify = notify;
-                std::future::pending::<()>().await;
-            }))
-        });
-
-        let cleared_gen = state.replace(|_, _| None);
-        assert!(cleared_gen > active_gen);
-        assert!(!is_current_generation(
-            shared_gen.as_ref().expect("shared generation"),
-            active_gen
-        ));
-        tokio::time::timeout(Duration::from_secs(1), done_rx)
-            .await
-            .expect("clearing subscription should abort active task")
-            .expect("drop notify sender should fire");
     }
 }

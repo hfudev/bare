@@ -1169,11 +1169,7 @@ mod tests {
         assert_eq!(file_uri_to_path(&uri).as_deref(), Some(path));
     }
 
-    #[tokio::test]
-    async fn exercises_mock_stdio_lsp_navigation() {
-        let script = r#"
-import json, sys
-
+    const MOCK_LSP_FRAMING: &str = r#"
 def send(obj):
     body = json.dumps(obj).encode("utf-8")
     sys.stdout.buffer.write(f"Content-Length: {len(body)}\r\n\r\n".encode("ascii") + body)
@@ -1191,9 +1187,14 @@ def read():
         k, v = line.split(":", 1)
         headers[k.strip().lower()] = v.strip()
     length = int(headers.get("content-length", "0"))
-    data = sys.stdin.buffer.read(length)
-    return json.loads(data.decode("utf-8"))
+    return json.loads(sys.stdin.buffer.read(length).decode("utf-8"))
+"#;
 
+    #[tokio::test]
+    async fn exercises_mock_stdio_lsp_navigation() {
+        let script = format!(
+            "import json, sys\n{MOCK_LSP_FRAMING}\n{}",
+            r#"
 uri = "file:///tmp/bare-mock-lsp.txt"
 item = {
     "name": "target_fn",
@@ -1259,7 +1260,8 @@ while True:
         send({"jsonrpc": "2.0", "id": msg["id"], "result": None})
     elif method == "exit":
         break
-"#;
+"#
+        );
 
         let received = Arc::new(Mutex::new(Vec::<LspDiagnosticsPayload>::new()));
         let received_sink = Arc::clone(&received);
@@ -1272,7 +1274,7 @@ while True:
             languages: vec!["plaintext".into()],
             extensions: vec!["txt".into()],
             command: "python3".into(),
-            args: vec!["-u".into(), "-c".into(), script.into()],
+            args: vec!["-u".into(), "-c".into(), script],
             initialization_options: None,
             root_markers: vec![],
             env: BTreeMap::new(),
@@ -1394,20 +1396,7 @@ while True:
 import json, os, sys, time
 with open({pid_log:?}, "a") as f:
     f.write(f"{{os.getpid()}}\n")
-def send(obj):
-    body = json.dumps(obj).encode()
-    sys.stdout.buffer.write(f"Content-Length: {{len(body)}}\r\n\r\n".encode() + body)
-    sys.stdout.buffer.flush()
-def read():
-    hdrs = {{}}
-    while True:
-        line = sys.stdin.buffer.readline()
-        if not line: return None
-        s = line.decode().strip()
-        if not s: break
-        k, v = s.split(":", 1)
-        hdrs[k.strip().lower()] = v.strip()
-    return json.loads(sys.stdin.buffer.read(int(hdrs["content-length"])).decode())
+{framing}
 while True:
     msg = read()
     if msg is None: break
@@ -1423,6 +1412,7 @@ while True:
         break
 "#,
             pid_log = pid_log.display().to_string(),
+            framing = MOCK_LSP_FRAMING,
             uri = path_to_file_uri(&doc_path),
         );
 
@@ -1452,12 +1442,9 @@ while True:
             assert_eq!(locs.len(), 1);
         }
 
-        let pids: Vec<&str> = std::fs::read_to_string(&pid_log)
-            .expect("read pid log")
-            .leak()
-            .lines()
-            .collect();
-        assert_eq!(pids.len(), 1, "expected exactly 1 spawned LSP, got {pids:?}");
+        let pid_log_text = std::fs::read_to_string(&pid_log).expect("read pid log");
+        let spawn_count = pid_log_text.lines().count();
+        assert_eq!(spawn_count, 1, "expected exactly 1 spawned LSP, got {pid_log_text:?}");
         manager.shutdown_all().await;
     }
 
@@ -1478,20 +1465,7 @@ if {venv_bin:?} not in os.environ.get("PATH", "").split(os.pathsep):
 count_path = {count_file:?}
 n = int(open(count_path).read()) if os.path.exists(count_path) else 0
 open(count_path, "w").write(str(n + 1))
-def send(obj):
-    body = json.dumps(obj).encode()
-    sys.stdout.buffer.write(f"Content-Length: {{len(body)}}\r\n\r\n".encode() + body)
-    sys.stdout.buffer.flush()
-def read():
-    hdrs = {{}}
-    while True:
-        line = sys.stdin.buffer.readline()
-        if not line: return None
-        s = line.decode().strip()
-        if not s: break
-        k, v = s.split(":", 1)
-        hdrs[k.strip().lower()] = v.strip()
-    return json.loads(sys.stdin.buffer.read(int(hdrs["content-length"])).decode())
+{framing}
 reqs = 0
 while True:
     msg = read()
@@ -1511,6 +1485,7 @@ while True:
 "#,
             venv_bin = venv_bin.display().to_string(),
             count_file = count_file.display().to_string(),
+            framing = MOCK_LSP_FRAMING,
             uri = path_to_file_uri(&doc_path),
         );
 
@@ -1575,20 +1550,7 @@ import json, os, sys, time
 marker = {marker:?}
 is_first = not os.path.exists(marker)
 open(marker, "w").write("1" if is_first else "2")
-def send(obj):
-    body = json.dumps(obj).encode()
-    sys.stdout.buffer.write(f"Content-Length: {{len(body)}}\r\n\r\n".encode() + body)
-    sys.stdout.buffer.flush()
-def read():
-    hdrs = {{}}
-    while True:
-        line = sys.stdin.buffer.readline()
-        if not line: return None
-        s = line.decode().strip()
-        if not s: break
-        k, v = s.split(":", 1)
-        hdrs[k.strip().lower()] = v.strip()
-    return json.loads(sys.stdin.buffer.read(int(hdrs["content-length"])).decode())
+{framing}
 while True:
     msg = read()
     if msg is None: break
@@ -1605,6 +1567,7 @@ while True:
         break
 "#,
             marker = marker.display().to_string(),
+            framing = MOCK_LSP_FRAMING,
             uri = path_to_file_uri(&doc_path),
         );
 

@@ -387,7 +387,7 @@ pub fn config_dir() -> PathBuf {
     env::temp_dir().join("bare-config")
 }
 
-pub fn plugins_dir_in(config_root: &Path) -> PathBuf {
+fn plugins_dir_in(config_root: &Path) -> PathBuf {
     config_root.join("plugins")
 }
 
@@ -395,12 +395,8 @@ pub fn plugins_dir() -> PathBuf {
     plugins_dir_in(&config_dir())
 }
 
-pub fn managed_bin_dir_in(config_root: &Path) -> PathBuf {
+fn managed_bin_dir_in(config_root: &Path) -> PathBuf {
     config_root.join("bin")
-}
-
-pub fn managed_bin_dir() -> PathBuf {
-    managed_bin_dir_in(&config_dir())
 }
 
 fn extra_bin_dirs() -> Vec<PathBuf> {
@@ -512,7 +508,7 @@ fn login_shell_path_dirs() -> &'static [PathBuf] {
 ///
 /// Priority order (deduplicated): `prefix_dirs`, managed `<config>/bin`, current `$PATH`,
 /// login-shell `$PATH` (Unix GUI launches only), and existing well-known toolchain directories.
-pub fn augmented_path_in(config_root: &Path, prefix_dirs: &[PathBuf]) -> OsString {
+fn augmented_path_in(config_root: &Path, prefix_dirs: &[PathBuf]) -> OsString {
     let mut dirs: Vec<PathBuf> = Vec::new();
     let mut seen: HashSet<PathBuf> = HashSet::new();
     let mut push_unique = |dir: PathBuf| {
@@ -565,7 +561,7 @@ fn executable_name(command: &str) -> String {
 }
 
 /// Resolves a CLI/LSP binary from `<config>/bin`, `$PATH`, and common user/Homebrew directories.
-pub fn resolve_command_in(config_root: &Path, command: &str) -> Option<PathBuf> {
+fn resolve_command_in(config_root: &Path, command: &str) -> Option<PathBuf> {
     let raw = Path::new(command);
     if raw.is_absolute() || command.contains(['/', '\\']) {
         return raw.is_file().then(|| raw.to_path_buf());
@@ -631,7 +627,7 @@ fn resolve_catalog_binary(config_root: &Path, plugin_id: &str, command: &str) ->
 }
 
 /// Lists built-in catalog items with installation and binary readiness status.
-pub fn list_catalog_in(config_root: &Path) -> Vec<CatalogItemStatus> {
+fn list_catalog_in(config_root: &Path) -> Vec<CatalogItemStatus> {
     let plugins_root = plugins_dir_in(config_root);
     CATALOG
         .iter()
@@ -667,7 +663,7 @@ const SEEDED_LANGUAGES_FILE: &str = ".seeded-languages.json";
 
 /// Seeds all built-in language plugin manifests once per config directory (zero network I/O)
 /// so newly shipped languages are installed by default without resurrecting removed ones.
-pub fn ensure_default_language_plugins_in(config_root: &Path) -> Result<Vec<String>, String> {
+fn ensure_default_language_plugins_in(config_root: &Path) -> Result<Vec<String>, String> {
     let plugins_root = plugins_dir_in(config_root);
     fs::create_dir_all(&plugins_root)
         .map_err(|err| format!("failed to create {}: {err}", plugins_root.display()))?;
@@ -902,7 +898,7 @@ fn summarize_doctor(plugins: Vec<DoctorPluginStatus>) -> DoctorReport {
 }
 
 /// Checks LSP/formatter binary availability for installed language plugins (or `targets`).
-pub fn doctor_check_in(config_root: &Path, targets: &[String]) -> DoctorReport {
+fn doctor_check_in(config_root: &Path, targets: &[String]) -> DoctorReport {
     let plugins_root = plugins_dir_in(config_root);
     let statuses = select_doctor_entries(&plugins_root, targets)
         .into_iter()
@@ -930,7 +926,7 @@ pub fn doctor_check(targets: &[String]) -> DoctorReport {
 
 /// Seeds default language manifests and downloads missing LSP/formatter binaries without
 /// stopping on individual plugin errors.
-pub fn doctor_fix_in(config_root: &Path, targets: &[String]) -> DoctorReport {
+fn doctor_fix_in(config_root: &Path, targets: &[String]) -> DoctorReport {
     let _ = ensure_default_language_plugins_in(config_root);
     let plugins_root = plugins_dir_in(config_root);
     let bin_dir = managed_bin_dir_in(config_root);
@@ -992,7 +988,7 @@ pub fn doctor_fix(targets: &[String]) -> DoctorReport {
 }
 
 /// Installs a built-in plugin by ID or downloads a remote `.toml` / `.json` manifest URL.
-pub fn install_plugin_in(
+fn install_plugin_in(
     config_root: &Path,
     target: &str,
     install_binaries: bool,
@@ -1125,7 +1121,7 @@ fn install_from_url(config_root: &Path, url: &str) -> Result<InstallResult, Stri
 }
 
 /// Removes an installed language or theme plugin by ID.
-pub fn remove_plugin_in(config_root: &Path, id: &str) -> Result<bool, String> {
+fn remove_plugin_in(config_root: &Path, id: &str) -> Result<bool, String> {
     let trimmed = id.trim();
     if trimmed.is_empty() || trimmed.contains(['/', '\\']) || trimmed == "." || trimmed == ".." {
         return Err(format!("invalid plugin ID: '{id}'"));

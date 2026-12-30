@@ -41,7 +41,7 @@ args = ["format", "--stdin-filename", "{file}", "-"]
 timeout_ms = 5000 # optional (default 5000)
 ```
 
-A built-in curated catalog (`go`, `rust`, `python`, `typescript`, `cpp`, `catppuccin-mocha`, `tokyo-night`, `github-light`) and remote `.toml`/`.json` URL downloads are supported via `bare plugin list|install|remove` and the in-app **Plugins** dialog, storing managed LSP and formatter binaries under `~/.config/bare/bin/`.
+A built-in curated catalog (`go`, `rust`, `python`, `typescript`, `cpp`, `yaml`, `toml`, `shell`, `json`, `catppuccin-mocha`, `tokyo-night`, `github-light`) and remote `.toml`/`.json` URL downloads are supported via `bare plugin list|install|remove`, `bare doctor [--install]`, and the in-app **Plugins** dialog. All built-in language manifests are auto-seeded once on first run (without resurrecting removed plugins), and managed LSP/formatter binaries are stored under `~/.config/bare/bin/`.
 
 ## 4. Format-on-Save Design
 
@@ -80,26 +80,19 @@ Every formatting pass is guarded by a document version check so slow runs never 
 - [x] Load declarative `LSP` `[lsp]` manifests from `~/.config/bare/plugins/languages/<name>/plugin.toml`.
 - [x] Load declarative `Formatter` `[formatter]` manifests from `~/.config/bare/plugins/languages/<name>/plugin.toml`, wired into 2-tier format-on-save precedence (user config override > `Formatter` plugin) with document version guard and `timeout_ms`.
 - [x] Provide built-in plugin catalog, remote `.toml`/`.json` URL downloads, and managed binaries under `~/.config/bare/bin/` via `bare plugin list|install|remove` and the in-app **Plugins** dialog.
-- [x] Implement navigation-only Rust LSP client (`F12` / `Mod+Click` go to definition with `Mod+Hover` underline, `Shift+F12` callers & callees).
+- [x] Implement navigation-only Rust LSP client (`Mod+B` / `Mod+Click` go to definition with `Mod+Hover` underline, `Mod+Shift+B` implementation, right-click references & call hierarchy, opt-in diagnostics).
 
 ### Step 4 — CLI Handoff, Keymap Polish & Bundling
 - [x] Support `bare .` and `bare file:line:col` single-instance handoff to the running GUI window.
-- [x] Polish minimalist `Mod` keymaps (`Mod+,`, `Mod+1..9`, `Mod+Shift+1..9`, `Mod+P`, `Mod+S`, `Mod+W`, `Mod+Shift+W`, `Mod+F`/`Mod+Alt+F`, `Mod+Shift+F`, `Mod+D`, `F12`/`Mod+Click`, `Shift+F12`) and macOS-native ergonomics inside the thin `#[cfg(target_os = "macos")]` layer.
+- [x] Polish minimalist `Mod` keymaps (`Mod+,`, `Mod+1..9`, `Mod+Shift+1..9`, `Mod+P`, `Mod+S`, `Mod+W`, `Mod+Shift+W`, `Mod+F`/`Mod+Alt+F`, `Mod+Shift+F`, `Mod+D`, `Mod+B`/`Mod+Click`, `Mod+Shift+B`) and macOS-native ergonomics inside the thin `#[cfg(target_os = "macos")]` layer.
 - [x] Produce a clean self-contained macOS `.app`, `.dmg`, and `.tar.gz` bundle via Tauri bundling (`scripts/bundle-macos.sh`).
 
-## 6. Current Status / Agent Handoff
+## 6. Current Status & Preserved Invariants
 
-- **Current step:** Steps 0–4 and post-v0.1 simplifications complete.
-- **Latest code commit:** `02c19db` (`refactor(editor,plugins,styles): simplify disk sync, formatters, toolbar, and CSS`).
-- **Completed:**
-  - Persistent daemon & terminal stack: `bare-protocol` (`expand_tilde`, NDJSON framing, shared plugin catalog/installer), async `tokio` `bare-server` (`portable-pty` + `vt100`, OSC 7 `cwd`, VT query replies, locale/`TERM_PROGRAM` sanitization, atomic `ClearTerminal`, live/queued GUI handoff), and DOM `TerminalView.tsx` viewport.
-  - Editor & navigation: `.gitignore`-aware file tree and project search, `Mod+P` quick open, CodeMirror 6 with `Mod+D` multi-cursor and highlighting for JS/TS, Rust, Python, Go, C/C++, HTML, CSS, JSON, YAML, Markdown, TOML, Shell, and Dockerfile, focus-only reload of unmodified tabs, and single-pass 2-tier CLI format-on-save (`settings.json` > `[formatter]` plugin) with whitespace hygiene.
-  - Plugins & LSP: declarative `themes/*.json` and `languages/<name>/plugin.toml` (`[lsp]` + `[formatter]`), built-in catalog and remote URL downloads with managed `~/.config/bare/bin/` binaries (`bare plugin list|install|remove` and **Plugins** dialog), and navigation-only Rust LSP client (`F12` / `Mod+Click` definition with `Mod+Hover` underline, `Shift+F12` callers & callees).
-  - Desktop, macOS & packaging: minimalist declarative `Mod` keymaps (`src/lib/keymaps.ts`), thin `#[cfg(target_os = "macos")]` layer (`src-tauri/src/macos.rs`), `bare .` / `bare file:line:col` single-instance handoff, simplified CSS tokens, and GitHub Actions macOS bundling workflow (`.github/workflows/build.yml`).
-- **Verified checks:**
-  - `cargo test --workspace` — passed (9 `bare-protocol`, 3 `bare-server` unit, 2 `ipc_lifecycle`, 6 `terminals`, 2 `bare-cli` unit, 10 `bare-desktop` unit; 32 passed, 0 failed).
-  - `cargo clippy --workspace --all-targets -- -D warnings` — passed cleanly.
-  - `cargo build --workspace` — passed cleanly.
-  - `pnpm build` (`tsc --noEmit && vite build`) — passed cleanly (`dist/index.html` 0.44 kB, CSS 18.94 kB, JS 1,117.37 kB, built in 103ms).
-  - `pnpm run bundle:macos` — built and validated `target/release/bundle/macos/Bare.app` (19M; `bare-desktop` 15M, `bare-server` 1.8M, `bare` 1.5M, `icon.icns`, `codesign --verify --deep --strict` OK, `plutil -lint: OK`), `target/dist/Bare-macos-arm64.dmg` (6.4M), and `target/dist/Bare-macos-arm64.tar.gz` (5.7M).
-- **Known notes:** `src-tauri/gen/schemas/`, `target/release/bundle/macos/Bare.app`, and `target/dist/` are generated at build time and gitignored. Isolated `BARE_SOCKET` daemons store project metadata in `<socket_path>.projects.json`. Client handshakes expose `protocol_version`, `binary_fingerprint`, `executable_path`, and `binary_mtime_ms` in `ServerStatus` so stale `bare-server` daemons restart automatically on upgrade without restart loops or downgrades (projects persist; active terminal sessions terminate during daemon replacement). LSP, formatter, and installer subprocesses inherit an augmented `PATH` (including login-shell `PATH` under minimal GUI launches) and `LspManager` deduplicates concurrent spawns, breaks reader/writer cycles, captures stderr/server errors, and auto-recovers crashed or persistently hung servers. Project-scoped terminal switching routes through `TerminalSessionController` and a generation-guarded Tauri `subscribe_terminal` forwarder so stale snapshots never bleed across projects, remembers each project's active tab, and auto-opens one deduplicated default shell on first open while respecting explicit close of the last terminal.
+- **Status:** Steps 0–4 and `v0.3.0` complete; codebase is clean, modular, and free of AI/telemetry/scripting runtimes.
+- **Core invariants:**
+  - **Daemon & upgrade safety:** Client handshakes exchange `protocol_version`, `binary_fingerprint`, `executable_path`, and `binary_mtime_ms` in `ServerStatus` so stale `bare-server` daemons restart automatically without restart loops or downgrades (open project metadata persists across restart; active terminal shells terminate during daemon replacement). Debug/dev builds default to `/tmp/bare-<uid>-dev/server.sock`, isolated from release builds at `/tmp/bare-<uid>/server.sock` (override via `BARE_SOCKET`, which keeps project state in `<socket_path>.projects.json`).
+  - **Project-scoped terminal switching:** Managed by `TerminalSessionController` and a generation-guarded Tauri `subscribe_terminal` forwarder so stale snapshots never bleed across projects, each project remembers its active tab, and first open creates one deduplicated default shell while respecting explicit close of the last terminal.
+  - **LSP & formatter reliability:** Subprocesses inherit an augmented `PATH` (including login-shell `PATH` under minimal GUI launches). `LspManager` deduplicates concurrent spawns, breaks reader/writer cycles, captures stderr/server errors, and auto-recovers crashed or persistently hung servers.
+  - **Declarative-only plugins & format-on-save:** Plugins live under `~/.config/bare/plugins/` with managed binaries in `~/.config/bare/bin/`. Format-on-save enforces strict 2-tier precedence (`settings.json` > `[formatter]` plugin) with a document version guard and whitespace hygiene.
+- **Verification commands:** `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `pnpm test`, `pnpm exec tsc --noEmit && pnpm build`, and `pnpm run bundle:macos`.

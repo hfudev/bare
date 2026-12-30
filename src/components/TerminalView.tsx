@@ -674,12 +674,6 @@ export function TerminalView({
             case "page-down":
               scrollBy(-page);
               break;
-            case "line-up":
-              scrollBy(1);
-              break;
-            case "line-down":
-              scrollBy(-1);
-              break;
           }
           return;
         }

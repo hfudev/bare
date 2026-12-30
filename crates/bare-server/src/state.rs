@@ -34,8 +34,6 @@ pub enum StateError {
     InvalidCwd(String),
     #[error(transparent)]
     Terminal(#[from] TerminalError),
-    #[error("state I/O error: {0}")]
-    Io(#[from] io::Error),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

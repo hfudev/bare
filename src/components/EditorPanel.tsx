@@ -55,7 +55,6 @@ interface EditorPanelProps {
   onCloseOtherTabs: (path: string) => void;
   onCloseSavedTabs: () => void;
   onChangeContent: (path: string, nextContent: string) => void;
-  onSaveTab: (path: string) => void;
   onSelectTheme: (themeId: string | null) => void;
   onOpenPlugins: () => void;
   onGotoLocation: (location: LspLocation) => void;
@@ -105,7 +104,6 @@ export function EditorPanel({
   onCloseOtherTabs,
   onCloseSavedTabs,
   onChangeContent,
-  onSaveTab,
   onSelectTheme,
   onOpenPlugins,
   onGotoLocation,
@@ -340,7 +338,6 @@ export function EditorPanel({
           onCursorPosChange={setCursorPos}
           onToggleWordWrap={onToggleWordWrap}
           onChange={onChangeContent}
-          onSave={onSaveTab}
           onGotoLocation={onGotoLocation}
           onShowLocations={onShowLocations}
           onCallHierarchy={onCallHierarchy}

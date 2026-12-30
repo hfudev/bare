@@ -6,8 +6,8 @@ A minimalist, macOS-first code editor with persistent daemon-backed terminals, d
 
 - `crates/bare-protocol`: shared IPC message types, NDJSON framing, cross-platform local socket endpoint resolution, and client helpers.
 - `crates/bare-server`: async background daemon owning persistent `portable-pty` + `vt100` terminal sessions and CLI-to-GUI handoff routing.
-- `crates/bare-cli`: `bare` CLI (`bare .`, `bare file:line:col`, `ping`, `status`, `projects`, `open`, `server start|stop|restart`).
-- `src-tauri/`: Tauri v2 desktop wrapper with `.gitignore`-aware workspace/search, declarative plugin loader (themes, LSP, external CLI formatters), navigation-only Rust LSP client (definition & call hierarchy), 2-tier CLI formatter, and a thin `#[cfg(target_os = "macos")]` layer.
+- `crates/bare-cli`: `bare` CLI (`bare .`, `bare file:line:col`, `ping`, `status`, `projects`, `open`, `server start|stop|restart`, `plugin list|install|remove`, `doctor [--install]`).
+- `src-tauri/`: Tauri v2 desktop wrapper with `.gitignore`-aware workspace/search, declarative plugin loader (themes, LSP, external CLI formatters), navigation-only Rust LSP client (definition, implementation, references, call hierarchy, opt-in diagnostics), 2-tier CLI formatter, and a thin `#[cfg(target_os = "macos")]` layer.
 - `src/`: Vite, React, and TypeScript UI with CodeMirror 6 and a lightweight DOM terminal viewport (`TerminalView.tsx`).
 
 ## CLI & Key Shortcuts

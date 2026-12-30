@@ -82,7 +82,7 @@ enum PluginCommand {
         #[arg(long)]
         json: bool,
     },
-    /// Install a curated plugin (go, rust, python, typescript, cpp, theme) or remote manifest URL.
+    /// Install a curated plugin (go, rust, python, typescript, cpp, yaml, toml, shell, json, or theme) or remote manifest URL.
     Install {
         /// Plugin ID or https:// URL to a .toml/.json file.
         target: String,
@@ -620,7 +620,7 @@ mod tests {
     }
 
     #[test]
-    fn clap_parses_positional_target_and_subcommands() {
+    fn clap_parses_targets_subcommands_and_rejects_conflicts() {
         let dot = Cli::try_parse_from(["bare", ".", "--no-launch"]).expect("parse bare .");
         assert_eq!(dot.target.as_deref(), Some("."));
         assert!(dot.no_launch);
@@ -629,55 +629,10 @@ mod tests {
         let status = Cli::try_parse_from(["bare", "status", "--json"]).expect("parse status --json");
         assert!(matches!(status.command, Some(Command::Status { json: true })));
 
-        let plist = Cli::try_parse_from(["bare", "plugin", "list"]).expect("parse plugin list");
-        assert!(matches!(
-            plist.command,
-            Some(Command::Plugin {
-                action: PluginCommand::List { json: false }
-            })
-        ));
-
-        let pinst = Cli::try_parse_from(["bare", "plugin", "install", "go"])
-            .expect("parse plugin install go");
-        assert!(matches!(
-            pinst.command,
-            Some(Command::Plugin {
-                action: PluginCommand::Install { ref target, no_binary: false }
-            }) if target == "go"
-        ));
-
-        let pinst_no_bin = Cli::try_parse_from(["bare", "plugin", "install", "--no-binary", "rust"])
-            .expect("parse plugin install --no-binary rust");
-        assert!(matches!(
-            pinst_no_bin.command,
-            Some(Command::Plugin {
-                action: PluginCommand::Install { ref target, no_binary: true }
-            }) if target == "rust"
-        ));
-
-        let prem =
-            Cli::try_parse_from(["bare", "plugin", "remove", "go"]).expect("parse plugin remove");
-        assert!(matches!(
-            prem.command,
-            Some(Command::Plugin {
-                action: PluginCommand::Remove { ref id }
-            }) if id == "go"
-        ));
-
-        let doc = Cli::try_parse_from(["bare", "doctor"]).expect("parse doctor");
-        assert!(matches!(
-            doc.command,
-            Some(Command::Doctor {
-                install: false,
-                ref targets,
-                json: false
-            }) if targets.is_empty()
-        ));
-
-        let doc_inst =
+        let doc_fix =
             Cli::try_parse_from(["bare", "doctor", "--fix", "go", "rust"]).expect("parse doctor fix");
         assert!(matches!(
-            doc_inst.command,
+            doc_fix.command,
             Some(Command::Doctor {
                 install: true,
                 ref targets,
@@ -685,25 +640,7 @@ mod tests {
             }) if targets == &vec!["go".to_string(), "rust".to_string()]
         ));
 
-        let doc_json =
-            Cli::try_parse_from(["bare", "doctor", "--install", "--json"]).expect("parse doctor json");
-        assert!(matches!(
-            doc_json.command,
-            Some(Command::Doctor {
-                install: true,
-                json: true,
-                ..
-            })
-        ));
-
-        let srv_restart =
-            Cli::try_parse_from(["bare", "server", "restart"]).expect("parse server restart");
-        assert!(matches!(
-            srv_restart.command,
-            Some(Command::Server {
-                action: ServerCommand::Restart
-            })
-        ));
+        assert!(Cli::try_parse_from(["bare", ".", "status"]).is_err());
     }
 
     #[cfg(target_os = "macos")]

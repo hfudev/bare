@@ -297,8 +297,6 @@ export function App() {
   });
   const [selectedThemeId, setSelectedThemeId] = useState<string | null>(null);
 
-  const activeTerminalIdRef = useRef<string | null>(activeTerminalId);
-  activeTerminalIdRef.current = activeTerminalId;
   const activeProjectIdRef = useRef<string | null>(activeProjectId);
   activeProjectIdRef.current = activeProjectId;
   const editorByProjectRef = useRef(editorByProject);
@@ -321,7 +319,6 @@ export function App() {
         {
           onChange: (next) => {
             activeProjectIdRef.current = next.activeProjectId;
-            activeTerminalIdRef.current = next.activeTerminalId;
             terminalsRef.current = next.terminals;
             setTerminalState(next);
           },
@@ -2038,7 +2035,6 @@ export function App() {
             onCloseOtherTabs={handleCloseOtherTabs}
             onCloseSavedTabs={handleCloseSavedTabs}
             onChangeContent={handleChangeTabContent}
-            onSaveTab={(path) => void handleSaveTab(path)}
             onSelectTheme={(id) => void handleSelectTheme(id)}
             onOpenPlugins={() => setPluginsOpen(true)}
             onGotoLocation={handleGotoLocation}
