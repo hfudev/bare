@@ -93,10 +93,20 @@ function mapScopeToTags(scope: string): Tag[] {
   ) {
     return [t.typeName, t.className, t.namespace];
   }
-  if (s.startsWith("variable.other.property") || s.startsWith("entity.other.attribute")) {
-    return [t.propertyName, t.attributeName];
+  if (
+    s.startsWith("variable.other.property") ||
+    s.startsWith("support.type.property-name") ||
+    s.startsWith("meta.object-literal.key") ||
+    s.startsWith("entity.other.attribute")
+  ) {
+    return [t.propertyName, t.definition(t.propertyName), t.attributeName];
   }
+  if (s.startsWith("entity.name.tag")) return [t.tagName, t.labelName];
   if (s.startsWith("markup.heading")) return [t.heading];
+  if (s.startsWith("markup.inserted")) return [t.inserted];
+  if (s.startsWith("markup.deleted")) return [t.deleted];
+  if (s.startsWith("markup.changed")) return [t.changed];
+  if (s.startsWith("markup.underline.link")) return [t.link, t.url];
   if (s.startsWith("invalid")) return [t.invalid];
   return [];
 }

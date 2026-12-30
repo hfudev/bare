@@ -128,25 +128,65 @@ function wordRangeAt(
 
 const LIGHT_HIGHLIGHT = HighlightStyle.define([
   { tag: [t.keyword, t.controlKeyword, t.operatorKeyword], color: "#7e22ce" },
-  { tag: [t.string, t.special(t.string), t.regexp], color: "#15803d" },
+  {
+    tag: [t.string, t.special(t.string), t.regexp, t.attributeValue],
+    color: "#15803d",
+  },
   { tag: [t.number, t.bool, t.null, t.atom], color: "#b45309" },
   { tag: [t.comment, t.meta], color: "#71717a", fontStyle: "italic" },
-  { tag: [t.function(t.variableName), t.function(t.propertyName)], color: "#1d4ed8" },
+  {
+    tag: [t.function(t.variableName), t.function(t.propertyName)],
+    color: "#1d4ed8",
+  },
   { tag: [t.typeName, t.className, t.namespace], color: "#0e7490" },
-  { tag: [t.propertyName, t.attributeName], color: "#334155" },
+  {
+    tag: [t.propertyName, t.definition(t.propertyName), t.attributeName],
+    color: "#0369a1",
+  },
+  { tag: [t.labelName], color: "#b45309" },
+  { tag: [t.tagName], color: "#be123c" },
+  { tag: [t.operator, t.separator], color: "#64748b" },
   { tag: [t.heading], color: "#18181b", fontWeight: "600" },
+  { tag: [t.strong], fontWeight: "600" },
+  { tag: [t.emphasis], fontStyle: "italic" },
+  { tag: [t.link, t.url], color: "#1d4ed8", textDecoration: "underline" },
+  { tag: [t.monospace], color: "#0e7490" },
+  { tag: [t.quote], color: "#71717a", fontStyle: "italic" },
+  { tag: [t.inserted], color: "#15803d" },
+  { tag: [t.deleted], color: "#b91c1c" },
+  { tag: [t.changed], color: "#b45309" },
   { tag: [t.invalid], color: "#b91c1c" },
 ]);
 
 const DARK_HIGHLIGHT = HighlightStyle.define([
   { tag: [t.keyword, t.controlKeyword, t.operatorKeyword], color: "#c678dd" },
-  { tag: [t.string, t.special(t.string), t.regexp], color: "#98c379" },
+  {
+    tag: [t.string, t.special(t.string), t.regexp, t.attributeValue],
+    color: "#98c379",
+  },
   { tag: [t.number, t.bool, t.null, t.atom], color: "#e5c07b" },
   { tag: [t.comment, t.meta], color: "#7f848e", fontStyle: "italic" },
-  { tag: [t.function(t.variableName), t.function(t.propertyName)], color: "#61afef" },
+  {
+    tag: [t.function(t.variableName), t.function(t.propertyName)],
+    color: "#61afef",
+  },
   { tag: [t.typeName, t.className, t.namespace], color: "#56b6c2" },
-  { tag: [t.propertyName, t.attributeName], color: "#e06c75" },
+  {
+    tag: [t.propertyName, t.definition(t.propertyName), t.attributeName],
+    color: "#e06c75",
+  },
+  { tag: [t.labelName], color: "#d19a66" },
+  { tag: [t.tagName], color: "#e06c75" },
+  { tag: [t.operator, t.separator], color: "#8b949e" },
   { tag: [t.heading], color: "#ececef", fontWeight: "600" },
+  { tag: [t.strong], fontWeight: "600" },
+  { tag: [t.emphasis], fontStyle: "italic" },
+  { tag: [t.link, t.url], color: "#61afef", textDecoration: "underline" },
+  { tag: [t.monospace], color: "#56b6c2" },
+  { tag: [t.quote], color: "#7f848e", fontStyle: "italic" },
+  { tag: [t.inserted], color: "#98c379" },
+  { tag: [t.deleted], color: "#f07178" },
+  { tag: [t.changed], color: "#e5c07b" },
   { tag: [t.invalid], color: "#f07178" },
 ]);
 
@@ -157,11 +197,16 @@ function editorThemeExtension(
   const effectiveDark = activeTheme
     ? activeTheme.appearance === "dark"
     : isDark;
+  const baseHighlight = effectiveDark ? DARK_HIGHLIGHT : LIGHT_HIGHLIGHT;
   const customHighlight = activeTheme
     ? buildThemeHighlightStyle(activeTheme)
     : null;
-  const highlight =
-    customHighlight ?? (effectiveDark ? DARK_HIGHLIGHT : LIGHT_HIGHLIGHT);
+  const highlightingExtensions: Extension = customHighlight
+    ? [
+        syntaxHighlighting(customHighlight),
+        syntaxHighlighting(baseHighlight, { fallback: true }),
+      ]
+    : syntaxHighlighting(baseHighlight);
 
   return [
     EditorView.theme(
@@ -220,7 +265,7 @@ function editorThemeExtension(
       },
       { dark: effectiveDark },
     ),
-    syntaxHighlighting(highlight),
+    highlightingExtensions,
   ];
 }
 

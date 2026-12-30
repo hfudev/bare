@@ -167,7 +167,12 @@ root_markers = ["compile_commands.json", "CMakeLists.txt", ".git"]
     { "scope": ["string"], "settings": { "foreground": "#a6e3a1" } },
     { "scope": ["constant.numeric", "constant.language"], "settings": { "foreground": "#fab387" } },
     { "scope": ["entity.name.function", "support.function"], "settings": { "foreground": "#89b4fa" } },
-    { "scope": ["entity.name.type", "entity.name.class", "support.type"], "settings": { "foreground": "#f9e2af" } }
+    { "scope": ["entity.name.type", "entity.name.class", "support.type"], "settings": { "foreground": "#f9e2af" } },
+    { "scope": ["variable.other.property", "support.type.property-name", "entity.other.attribute-name"], "settings": { "foreground": "#94e2d5" } },
+    { "scope": ["entity.name.tag"], "settings": { "foreground": "#f38ba8" } },
+    { "scope": ["markup.heading"], "settings": { "foreground": "#89b4fa", "fontStyle": "bold" } },
+    { "scope": ["markup.inserted"], "settings": { "foreground": "#a6e3a1" } },
+    { "scope": ["markup.deleted"], "settings": { "foreground": "#f38ba8" } }
   ]
 }
 "##,
@@ -200,7 +205,12 @@ root_markers = ["compile_commands.json", "CMakeLists.txt", ".git"]
     { "scope": ["string"], "settings": { "foreground": "#9ece6a" } },
     { "scope": ["constant.numeric", "constant.language"], "settings": { "foreground": "#ff9e64" } },
     { "scope": ["entity.name.function", "support.function"], "settings": { "foreground": "#7aa2f7" } },
-    { "scope": ["entity.name.type", "entity.name.class", "support.type"], "settings": { "foreground": "#2ac3de" } }
+    { "scope": ["entity.name.type", "entity.name.class", "support.type"], "settings": { "foreground": "#2ac3de" } },
+    { "scope": ["variable.other.property", "support.type.property-name", "entity.other.attribute-name"], "settings": { "foreground": "#73daca" } },
+    { "scope": ["entity.name.tag"], "settings": { "foreground": "#f7768e" } },
+    { "scope": ["markup.heading"], "settings": { "foreground": "#7aa2f7", "fontStyle": "bold" } },
+    { "scope": ["markup.inserted"], "settings": { "foreground": "#9ece6a" } },
+    { "scope": ["markup.deleted"], "settings": { "foreground": "#f7768e" } }
   ]
 }
 "##,
@@ -233,7 +243,12 @@ root_markers = ["compile_commands.json", "CMakeLists.txt", ".git"]
     { "scope": ["string"], "settings": { "foreground": "#0a3069" } },
     { "scope": ["constant.numeric", "constant.language"], "settings": { "foreground": "#0550ae" } },
     { "scope": ["entity.name.function", "support.function"], "settings": { "foreground": "#8250df" } },
-    { "scope": ["entity.name.type", "entity.name.class", "support.type"], "settings": { "foreground": "#953800" } }
+    { "scope": ["entity.name.type", "entity.name.class", "support.type"], "settings": { "foreground": "#953800" } },
+    { "scope": ["variable.other.property", "support.type.property-name", "entity.other.attribute-name"], "settings": { "foreground": "#0550ae" } },
+    { "scope": ["entity.name.tag"], "settings": { "foreground": "#116329" } },
+    { "scope": ["markup.heading"], "settings": { "foreground": "#0550ae", "fontStyle": "bold" } },
+    { "scope": ["markup.inserted"], "settings": { "foreground": "#116329" } },
+    { "scope": ["markup.deleted"], "settings": { "foreground": "#82071e" } }
   ]
 }
 "##,
