@@ -1,10 +1,8 @@
 cask "bare" do
-  arch arm: "arm64", intel: "x64"
-
   version "0.1.0"
   sha256 :no_check
 
-  url "https://github.com/hfudev/bare/releases/download/v#{version}/Bare-macos-#{arch}.dmg"
+  url "https://github.com/hfudev/bare/releases/download/v#{version}/Bare-macos-arm64.dmg"
   name "Bare"
   desc "Minimalist, macOS-first code editor with persistent daemon terminals"
   homepage "https://github.com/hfudev/bare"
@@ -15,6 +13,7 @@ cask "bare" do
   end
 
   depends_on macos: :ventura
+  depends_on arch: :arm64
 
   app "Bare.app"
   binary "#{appdir}/Bare.app/Contents/MacOS/bare"

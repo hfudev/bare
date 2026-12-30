@@ -39,7 +39,7 @@ brew tap hfudev/bare https://github.com/hfudev/bare
 brew install --cask hfudev/bare/bare
 ```
 
-The **Build & Bundle** workflow (`.github/workflows/build.yml`) builds downloadable macOS artifacts (`Bare-macos-arm64.dmg` and `Bare-macos-arm64.tar.gz`) on every push/PR to `main`, on manual **Run workflow** dispatch (with an optional `build_intel` toggle), and on `v*` tags, where it publishes both `arm64` and `x64` artifacts plus `SHA256SUMS.txt` (with release notes extracted from `CHANGELOG.md`) to a GitHub Release and automatically updates `Casks/bare.rb` on `main`.
+The **Build & Bundle** workflow (`.github/workflows/build.yml`) builds downloadable macOS Apple Silicon artifacts (`Bare-macos-arm64.dmg` and `Bare-macos-arm64.tar.gz`) on every push/PR to `main`, on manual **Run workflow** dispatch, and on `v*` tags, where it publishes the `arm64` artifacts plus `SHA256SUMS.txt` (with release notes extracted from `CHANGELOG.md`) to a GitHub Release and automatically updates `Casks/bare.rb` on `main`.
 
 Releases use [Commitizen](https://commitizen-tools.github.io/commitizen/) (`.cz.toml`) to bump `Cargo.toml`, `Cargo.lock`, `package.json`, and `src-tauri/tauri.conf.json`, generate `CHANGELOG.md`, and create the `vX.Y.Z` tag. Release either locally with `cz bump && git push --follow-tags`, or directly in GitHub Actions by running the **Release** workflow (`.github/workflows/release.yml`).
 
