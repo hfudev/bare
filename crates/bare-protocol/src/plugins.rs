@@ -140,6 +140,72 @@ root_markers = ["compile_commands.json", "CMakeLists.txt", ".git"]
 "#,
     },
     CatalogEntry {
+        id: "yaml",
+        name: "YAML",
+        kind: "language",
+        description: "yaml-language-server (schema & navigation)",
+        lsp_command: Some("yaml-language-server"),
+        formatter_command: None,
+        manifest: r#"[lsp]
+languages = ["yaml"]
+extensions = ["yml", "yaml"]
+command = "yaml-language-server"
+args = ["--stdio"]
+root_markers = [".git"]
+"#,
+    },
+    CatalogEntry {
+        id: "toml",
+        name: "TOML",
+        kind: "language",
+        description: "taplo LSP and formatter",
+        lsp_command: Some("taplo"),
+        formatter_command: Some("taplo"),
+        manifest: r#"[lsp]
+languages = ["toml"]
+extensions = ["toml"]
+command = "taplo"
+args = ["lsp", "stdio"]
+root_markers = ["Cargo.toml", "pyproject.toml", ".git"]
+
+[formatter]
+languages = ["toml"]
+extensions = ["toml"]
+command = "taplo"
+args = ["format", "-"]
+"#,
+    },
+    CatalogEntry {
+        id: "shell",
+        name: "Shell / Bash",
+        kind: "language",
+        description: "bash-language-server (definition + references)",
+        lsp_command: Some("bash-language-server"),
+        formatter_command: None,
+        manifest: r#"[lsp]
+languages = ["shell"]
+extensions = ["sh", "bash", "zsh"]
+command = "bash-language-server"
+args = ["start"]
+root_markers = [".git"]
+"#,
+    },
+    CatalogEntry {
+        id: "json",
+        name: "JSON / JSONC",
+        kind: "language",
+        description: "vscode-json-language-server (schema & navigation)",
+        lsp_command: Some("vscode-json-language-server"),
+        formatter_command: None,
+        manifest: r#"[lsp]
+languages = ["json"]
+extensions = ["json", "jsonc"]
+command = "vscode-json-language-server"
+args = ["--stdio"]
+root_markers = ["package.json", ".git"]
+"#,
+    },
+    CatalogEntry {
         id: "catppuccin-mocha",
         name: "Catppuccin Mocha",
         kind: "theme",
@@ -491,7 +557,69 @@ pub fn install_plugin_in(
                         found.display()
                     ));
                 } else {
-                    messages.push(install_typescript_lsp(config_root, &bin_dir)?);
+                    messages.push(install_npm_tool(
+                        config_root,
+                        &bin_dir,
+                        "typescript",
+                        &["typescript", "typescript-language-server"],
+                        "typescript-language-server",
+                    )?);
+                }
+            }
+            "yaml" => {
+                if let Some(found) = resolve_command_in(config_root, "yaml-language-server") {
+                    messages.push(format!(
+                        "yaml-language-server already available at {}",
+                        found.display()
+                    ));
+                } else {
+                    messages.push(install_npm_tool(
+                        config_root,
+                        &bin_dir,
+                        "yaml",
+                        &["yaml-language-server"],
+                        "yaml-language-server",
+                    )?);
+                }
+            }
+            "toml" => {
+                if let Some(found) = resolve_command_in(config_root, "taplo") {
+                    messages.push(format!("taplo already available at {}", found.display()));
+                } else {
+                    messages.push(install_taplo(config_root, &bin_dir)?);
+                }
+            }
+            "shell" => {
+                if let Some(found) = resolve_command_in(config_root, "bash-language-server") {
+                    messages.push(format!(
+                        "bash-language-server already available at {}",
+                        found.display()
+                    ));
+                } else {
+                    messages.push(install_npm_tool(
+                        config_root,
+                        &bin_dir,
+                        "shell",
+                        &["bash-language-server"],
+                        "bash-language-server",
+                    )?);
+                }
+            }
+            "json" => {
+                if let Some(found) = resolve_command_in(config_root, "vscode-json-language-server")
+                {
+                    messages.push(format!(
+                        "vscode-json-language-server already available at {}",
+                        found.display()
+                    ));
+                } else {
+                    messages.push(install_npm_tool(
+                        config_root,
+                        &bin_dir,
+                        "json",
+                        &["vscode-langservers-extracted"],
+                        "vscode-json-language-server",
+                    )?);
                 }
             }
             "cpp" => {
@@ -814,31 +942,86 @@ fn install_ruff(config_root: &Path, bin_dir: &Path) -> Result<String, String> {
     Err("failed to install ruff (install via uv tool install ruff or brew install ruff)".into())
 }
 
-fn install_typescript_lsp(config_root: &Path, bin_dir: &Path) -> Result<String, String> {
+fn install_npm_tool(
+    config_root: &Path,
+    bin_dir: &Path,
+    tool_dir: &str,
+    packages: &[&str],
+    bin_name: &str,
+) -> Result<String, String> {
     let Some(npm) = resolve_command_in(config_root, "npm") else {
-        return Err("npm not found; install Node.js to download typescript-language-server".into());
+        return Err(format!("npm not found; install Node.js to download {bin_name}"));
     };
-    let prefix = config_root.join("tools/typescript");
+    let prefix = config_root.join("tools").join(tool_dir);
     fs::create_dir_all(&prefix)
         .map_err(|err| format!("failed to create {}: {err}", prefix.display()))?;
     let status = Command::new(npm)
         .args(["install", "--no-audit", "--no-fund", "--prefix"])
         .arg(&prefix)
-        .args(["typescript", "typescript-language-server"])
+        .args(packages)
         .status()
         .map_err(|err| format!("failed to run npm: {err}"))?;
     if !status.success() {
-        return Err(format!(
-            "npm install typescript-language-server failed with {status}"
-        ));
+        return Err(format!("npm install {bin_name} failed with {status}"));
     }
-    let src = prefix.join("node_modules/.bin/typescript-language-server");
-    let dst = bin_dir.join(executable_name("typescript-language-server"));
+    let src = prefix.join("node_modules/.bin").join(bin_name);
+    let dst = bin_dir.join(executable_name(bin_name));
     link_or_copy(&src, &dst)?;
-    Ok(format!(
-        "Installed typescript-language-server into {}",
-        bin_dir.display()
-    ))
+    Ok(format!("Installed {bin_name} into {}", bin_dir.display()))
+}
+
+fn taplo_target() -> Option<&'static str> {
+    match (env::consts::OS, env::consts::ARCH) {
+        ("macos", "aarch64") => Some("darwin-aarch64"),
+        ("macos", "x86_64") => Some("darwin-x86_64"),
+        ("linux", "aarch64") => Some("linux-aarch64"),
+        ("linux", "x86_64") => Some("linux-x86_64"),
+        _ => None,
+    }
+}
+
+fn install_taplo(config_root: &Path, bin_dir: &Path) -> Result<String, String> {
+    if let Some(target) = taplo_target() {
+        let url = format!(
+            "https://github.com/tamasfe/taplo/releases/latest/download/taplo-{target}.gz"
+        );
+        let dest = bin_dir.join(executable_name("taplo"));
+        let gz_path = bin_dir.join(".taplo.gz");
+
+        let dl_ok = Command::new("curl")
+            .args(["-fsSL", "--max-time", "120", "-o"])
+            .arg(&gz_path)
+            .arg(&url)
+            .status()
+            .is_ok_and(|s| s.success());
+
+        if dl_ok {
+            let unpacked = Command::new("gzip").args(["-dc"]).arg(&gz_path).output();
+            let _ = fs::remove_file(&gz_path);
+            if let Ok(out) = unpacked
+                && out.status.success()
+            {
+                fs::write(&dest, out.stdout)
+                    .map_err(|err| format!("failed to write {}: {err}", dest.display()))?;
+                make_executable(&dest)?;
+                return Ok(format!("Downloaded taplo to {}", dest.display()));
+            }
+        } else {
+            let _ = fs::remove_file(&gz_path);
+        }
+    }
+
+    if let Some(cargo) = resolve_command_in(config_root, "cargo") {
+        let status = Command::new(cargo)
+            .args(["install", "taplo-cli", "--locked"])
+            .status()
+            .map_err(|err| format!("failed to run cargo: {err}"))?;
+        if status.success() {
+            return Ok("Installed taplo via cargo install taplo-cli --locked".into());
+        }
+    }
+
+    Err("failed to download taplo (install via brew install taplo or cargo install taplo-cli --locked)".into())
 }
 
 fn make_executable(path: &Path) -> Result<(), String> {
@@ -934,6 +1117,19 @@ mod tests {
         assert!(remove_plugin_in(cfg.path(), "go").expect("remove go"));
         assert!(!remove_plugin_in(cfg.path(), "go").expect("remove go again"));
         assert!(remove_plugin_in(cfg.path(), "catppuccin-mocha").expect("remove theme"));
+
+        for extra_id in ["yaml", "toml", "shell", "json"] {
+            assert!(
+                before
+                    .iter()
+                    .any(|item| item.id == extra_id && !item.installed),
+                "expected catalog entry {extra_id}"
+            );
+            let res = install_plugin_in(cfg.path(), extra_id, false).expect("install extra lsp");
+            assert_eq!(res.kind, "language");
+            assert!(Path::new(&res.manifest_path).is_file());
+            assert!(remove_plugin_in(cfg.path(), extra_id).expect("remove extra lsp"));
+        }
     }
 
     #[test]
