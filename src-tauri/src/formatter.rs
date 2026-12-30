@@ -228,7 +228,14 @@ async fn run_cli_pass(
 ) -> Result<String, String> {
     let resolved_bin = bare_protocol::plugins::resolve_command(command)
         .unwrap_or_else(|| PathBuf::from(command));
+    let mut prefix_dirs = Vec::new();
+    if let Some(parent) = resolved_bin.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        prefix_dirs.push(parent.to_path_buf());
+    }
     let mut cmd = Command::new(&resolved_bin);
+    cmd.env("PATH", bare_protocol::plugins::augmented_path(&prefix_dirs));
     for arg in args {
         cmd.arg(arg.replace("{file}", file_path));
     }

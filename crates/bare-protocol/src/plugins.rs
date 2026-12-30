@@ -4,10 +4,16 @@
 //! and official LSP/formatter releases are fetched via system `curl`, `gzip`, `tar`, or standard
 //! language toolchains (`go`, `rustup`, `uv`, `npm`).
 
+use std::collections::HashSet;
 use std::env;
+use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+#[cfg(unix)]
+use std::sync::OnceLock;
+#[cfg(unix)]
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
@@ -406,12 +412,141 @@ fn extra_bin_dirs() -> Vec<PathBuf> {
             dirs.push(h.join(".local/bin"));
             dirs.push(h.join("go/bin"));
             dirs.push(h.join(".cargo/bin"));
+            dirs.push(h.join(".volta/bin"));
+            dirs.push(h.join(".asdf/shims"));
+            dirs.push(h.join(".local/share/mise/shims"));
+            dirs.push(h.join(".bun/bin"));
+            dirs.push(h.join("bin"));
         }
         dirs.push(PathBuf::from("/opt/homebrew/bin"));
+        dirs.push(PathBuf::from("/opt/homebrew/sbin"));
         dirs.push(PathBuf::from("/opt/homebrew/opt/rustup/bin"));
+        dirs.push(PathBuf::from("/usr/local/go/bin"));
         dirs.push(PathBuf::from("/usr/local/bin"));
+        dirs.push(PathBuf::from("/usr/local/sbin"));
     }
     dirs
+}
+
+#[cfg(unix)]
+fn path_looks_minimal() -> bool {
+    let Some(path_var) = env::var_os("PATH") else {
+        return true;
+    };
+    let home = env::var_os("HOME").filter(|v| !v.is_empty()).map(PathBuf::from);
+    let has_homebrew = env::split_paths(&path_var).any(|p| p == Path::new("/opt/homebrew/bin"));
+    let has_home_entry = home
+        .as_ref()
+        .is_some_and(|h| env::split_paths(&path_var).any(|p| p.starts_with(h)));
+    !has_homebrew && !has_home_entry
+}
+
+#[cfg(unix)]
+fn login_shell_path_dirs() -> &'static [PathBuf] {
+    static CACHED: OnceLock<Vec<PathBuf>> = OnceLock::new();
+    CACHED.get_or_init(|| {
+        if cfg!(test) || env::var_os("BARE_SKIP_SHELL_PATH").is_some() || !path_looks_minimal() {
+            return Vec::new();
+        }
+        let shell = env::var_os("SHELL")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/bin/zsh"));
+        let is_fish = shell
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n == "fish");
+        let script = if is_fish {
+            "printf '__BARE_PATH_START__%s__BARE_PATH_END__' (string join : $PATH)"
+        } else {
+            "printf '__BARE_PATH_START__%s__BARE_PATH_END__' \"$PATH\""
+        };
+        let Ok(mut child) = Command::new(&shell)
+            .args(["-lc", script])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+        else {
+            return Vec::new();
+        };
+
+        let deadline = Instant::now() + Duration::from_millis(1500);
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    if !status.success() {
+                        return Vec::new();
+                    }
+                    break;
+                }
+                Ok(None) => {
+                    if Instant::now() >= deadline {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        return Vec::new();
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                Err(_) => return Vec::new(),
+            }
+        }
+
+        let Ok(output) = child.wait_with_output() else {
+            return Vec::new();
+        };
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let Some((_, after_start)) = stdout.split_once("__BARE_PATH_START__") else {
+            return Vec::new();
+        };
+        let Some((raw_path, _)) = after_start.split_once("__BARE_PATH_END__") else {
+            return Vec::new();
+        };
+        env::split_paths(raw_path)
+            .filter(|dir| !dir.as_os_str().is_empty())
+            .collect()
+    })
+}
+
+/// Builds an augmented `PATH` for child LSP, formatter, and installer subprocesses.
+///
+/// Priority order (deduplicated): `prefix_dirs`, managed `<config>/bin`, current `$PATH`,
+/// login-shell `$PATH` (Unix GUI launches only), and existing well-known toolchain directories.
+pub fn augmented_path_in(config_root: &Path, prefix_dirs: &[PathBuf]) -> OsString {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    let mut seen: HashSet<PathBuf> = HashSet::new();
+    let mut push_unique = |dir: PathBuf| {
+        if !dir.as_os_str().is_empty() && seen.insert(dir.clone()) {
+            dirs.push(dir);
+        }
+    };
+
+    for dir in prefix_dirs {
+        push_unique(dir.clone());
+    }
+    push_unique(managed_bin_dir_in(config_root));
+    if let Some(path_var) = env::var_os("PATH") {
+        for dir in env::split_paths(&path_var) {
+            push_unique(dir);
+        }
+    }
+    #[cfg(unix)]
+    for dir in login_shell_path_dirs() {
+        push_unique(dir.clone());
+    }
+    for dir in extra_bin_dirs() {
+        if dir.is_dir() {
+            push_unique(dir);
+        }
+    }
+
+    env::join_paths(dirs)
+        .unwrap_or_else(|_| env::var_os("PATH").unwrap_or_default())
+}
+
+/// Builds an augmented `PATH` using the default `bare` config directory.
+pub fn augmented_path(prefix_dirs: &[PathBuf]) -> OsString {
+    augmented_path_in(&config_dir(), prefix_dirs)
 }
 
 fn executable_name(command: &str) -> String {
@@ -448,6 +583,14 @@ pub fn resolve_command_in(config_root: &Path, command: &str) -> Option<PathBuf> 
             if candidate.is_file() {
                 return Some(candidate);
             }
+        }
+    }
+
+    #[cfg(unix)]
+    for dir in login_shell_path_dirs() {
+        let candidate = dir.join(&name);
+        if candidate.is_file() {
+            return Some(candidate);
         }
     }
 
@@ -1018,6 +1161,7 @@ fn install_gopls(config_root: &Path, bin_dir: &Path) -> Result<String, String> {
     };
     let status = Command::new(go_bin)
         .args(["install", "golang.org/x/tools/gopls@latest"])
+        .env("PATH", augmented_path_in(config_root, &[]))
         .env("GOBIN", bin_dir)
         .status()
         .map_err(|err| format!("failed to run go install: {err}"))?;
@@ -1071,6 +1215,7 @@ fn install_rust_analyzer(config_root: &Path, bin_dir: &Path) -> Result<String, S
     if let Some(rustup) = resolve_command_in(config_root, "rustup") {
         let status = Command::new(rustup)
             .args(["component", "add", "rust-analyzer"])
+            .env("PATH", augmented_path_in(config_root, &[]))
             .status()
             .map_err(|err| format!("failed to run rustup: {err}"))?;
         if status.success() {
@@ -1101,6 +1246,7 @@ fn install_python_lsp(
     if let Some(uv) = resolve_command_in(config_root, "uv") {
         let status = Command::new(uv)
             .args(["tool", "install", "basedpyright"])
+            .env("PATH", augmented_path_in(config_root, &[]))
             .env("UV_TOOL_BIN_DIR", bin_dir)
             .status()
             .map_err(|err| format!("failed to run uv: {err}"))?;
@@ -1120,6 +1266,7 @@ fn install_python_lsp(
             .args(["install", "--no-audit", "--no-fund", "--prefix"])
             .arg(&prefix)
             .arg("basedpyright")
+            .env("PATH", augmented_path_in(config_root, &[]))
             .status()
             .map_err(|err| format!("failed to run npm: {err}"))?;
         if status.success() {
@@ -1150,6 +1297,7 @@ fn install_ruff(config_root: &Path, bin_dir: &Path) -> Result<String, String> {
     if let Some(uv) = resolve_command_in(config_root, "uv") {
         let status = Command::new(uv)
             .args(["tool", "install", "ruff"])
+            .env("PATH", augmented_path_in(config_root, &[]))
             .env("UV_TOOL_BIN_DIR", bin_dir)
             .status()
             .map_err(|err| format!("failed to run uv: {err}"))?;
@@ -1208,6 +1356,7 @@ fn install_npm_tool(
         .args(["install", "--no-audit", "--no-fund", "--prefix"])
         .arg(&prefix)
         .args(packages)
+        .env("PATH", augmented_path_in(config_root, &[]))
         .status()
         .map_err(|err| format!("failed to run npm: {err}"))?;
     if !status.success() {
@@ -1263,6 +1412,7 @@ fn install_taplo(config_root: &Path, bin_dir: &Path) -> Result<String, String> {
     if let Some(cargo) = resolve_command_in(config_root, "cargo") {
         let status = Command::new(cargo)
             .args(["install", "taplo-cli", "--locked"])
+            .env("PATH", augmented_path_in(config_root, &[]))
             .status()
             .map_err(|err| format!("failed to run cargo: {err}"))?;
         if status.success() {
@@ -1440,5 +1590,29 @@ mod tests {
         let all = doctor_check_in(cfg.path(), &[]);
         assert_eq!(all.plugins.len(), 9);
         assert_eq!(all.ready_count + all.missing_count, 9);
+    }
+
+    #[test]
+    fn augmented_path_prepends_prefix_and_managed_bin_without_duplicates() {
+        let cfg = TempConfig::new("aug-path");
+        let prefix = cfg.path().join("custom-bin");
+        let managed = managed_bin_dir_in(cfg.path());
+        let joined = augmented_path_in(cfg.path(), &[prefix.clone(), prefix.clone()]);
+        let entries: Vec<PathBuf> = env::split_paths(&joined).collect();
+
+        assert_eq!(entries.first(), Some(&prefix));
+        assert_eq!(entries.get(1), Some(&managed));
+        assert_eq!(
+            entries.iter().filter(|p| *p == &prefix).count(),
+            1,
+            "duplicate prefix entry should be deduplicated"
+        );
+        if let Some(existing) = env::var_os("PATH") {
+            for dir in env::split_paths(&existing) {
+                if !dir.as_os_str().is_empty() {
+                    assert!(entries.contains(&dir), "missing existing PATH entry {dir:?}");
+                }
+            }
+        }
     }
 }

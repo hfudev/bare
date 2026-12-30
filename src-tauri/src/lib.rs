@@ -484,9 +484,13 @@ async fn list_plugins(state: State<'_, PluginState>) -> Result<plugins::PluginRe
 }
 
 #[tauri::command]
-async fn reload_plugins(state: State<'_, PluginState>) -> Result<plugins::PluginRegistry, String> {
+async fn reload_plugins(
+    state: State<'_, PluginState>,
+    lsp_state: State<'_, Arc<lsp::LspManager>>,
+) -> Result<plugins::PluginRegistry, String> {
     let loaded = spawn_worker("plugin", || Ok(plugins::load_plugins())).await?;
     state.replace(loaded.clone());
+    lsp_state.shutdown_all().await;
     Ok(loaded)
 }
 
@@ -510,6 +514,7 @@ async fn doctor_check(
 #[tauri::command]
 async fn doctor_fix(
     state: State<'_, PluginState>,
+    lsp_state: State<'_, Arc<lsp::LspManager>>,
     targets: Option<Vec<String>>,
 ) -> Result<bare_protocol::plugins::DoctorReport, String> {
     let filter = targets.unwrap_or_default();
@@ -517,12 +522,14 @@ async fn doctor_fix(
         spawn_worker("doctor", move || Ok(bare_protocol::plugins::doctor_fix(&filter))).await?;
     let loaded = spawn_worker("plugin", || Ok(plugins::load_plugins())).await?;
     state.replace(loaded);
+    lsp_state.shutdown_all().await;
     Ok(report)
 }
 
 #[tauri::command]
 async fn install_plugin(
     state: State<'_, PluginState>,
+    lsp_state: State<'_, Arc<lsp::LspManager>>,
     target: String,
 ) -> Result<bare_protocol::plugins::InstallResult, String> {
     let result = spawn_worker("plugin", move || {
@@ -531,14 +538,20 @@ async fn install_plugin(
     .await?;
     let loaded = spawn_worker("plugin", || Ok(plugins::load_plugins())).await?;
     state.replace(loaded);
+    lsp_state.shutdown_all().await;
     Ok(result)
 }
 
 #[tauri::command]
-async fn remove_plugin(state: State<'_, PluginState>, id: String) -> Result<bool, String> {
+async fn remove_plugin(
+    state: State<'_, PluginState>,
+    lsp_state: State<'_, Arc<lsp::LspManager>>,
+    id: String,
+) -> Result<bool, String> {
     let removed = spawn_worker("plugin", move || bare_protocol::plugins::remove_plugin(&id)).await?;
     let loaded = spawn_worker("plugin", || Ok(plugins::load_plugins())).await?;
     state.replace(loaded);
+    lsp_state.shutdown_all().await;
     Ok(removed)
 }
 

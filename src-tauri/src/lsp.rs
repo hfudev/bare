@@ -1,9 +1,11 @@
 //! Minimalist Rust LSP navigation client (`definition`, `implementation`, `references`, `callHierarchy`) over stdio JSON-RPC.
 
-use std::collections::HashMap;
+use std::collections::hash_map::DefaultHasher;
+use std::collections::{HashMap, VecDeque};
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -15,9 +17,12 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::plugins::{LspPlugin, resolve_lsp_command, resolve_workspace_root};
 
-const INIT_TIMEOUT: Duration = Duration::from_secs(10);
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(3);
+const INIT_TIMEOUT: Duration = Duration::from_secs(15);
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(8);
+const CONSECUTIVE_TIMEOUTS_BEFORE_RESTART: usize = 2;
 const MAX_DIAGNOSTICS_PER_FILE: usize = 200;
+const MAX_STDERR_LINES: usize = 8;
+const MAX_STDERR_LINE_CHARS: usize = 240;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LspDiagnostic {
@@ -142,13 +147,112 @@ fn hex_val(byte: u8) -> Option<u8> {
     }
 }
 
-type PendingMap = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, String>>>>>;
+enum RequestError {
+    Transport(String),
+    Timeout(String),
+    Protocol(String),
+}
+
+impl RequestError {
+    fn into_message(self) -> String {
+        match self {
+            Self::Transport(msg) | Self::Timeout(msg) | Self::Protocol(msg) => msg,
+        }
+    }
+}
+
+struct DocState {
+    version: i64,
+    content_hash: u64,
+    content_len: usize,
+}
+
+fn content_hash(text: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    text.hash(&mut hasher);
+    hasher.finish()
+}
+
+fn truncate_chars(text: &str, max_chars: usize) -> String {
+    let mut chars = text.chars();
+    let truncated: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{truncated}...")
+    } else {
+        truncated
+    }
+}
+
+fn format_stderr_tail(stderr_tail: &Arc<Mutex<VecDeque<String>>>) -> Option<String> {
+    let lines: Vec<String> = lock_unpoisoned(stderr_tail).iter().cloned().collect();
+    (!lines.is_empty()).then(|| lines.join(" | "))
+}
+
+fn transport_closed_message(stderr_tail: &Arc<Mutex<VecDeque<String>>>) -> String {
+    match format_stderr_tail(stderr_tail) {
+        Some(tail) => format!("LSP server closed unexpectedly: {tail}"),
+        None => "LSP server closed unexpectedly".into(),
+    }
+}
+
+fn drain_pending(pending: &PendingMap, stderr_tail: &Arc<Mutex<VecDeque<String>>>) {
+    let mut map = lock_unpoisoned(pending);
+    if map.is_empty() {
+        return;
+    }
+    let msg = transport_closed_message(stderr_tail);
+    for (_, tx) in map.drain() {
+        let _ = tx.send(Err(RequestError::Transport(msg.clone())));
+    }
+}
+
+fn venv_bin_dir(venv_root: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        venv_root.join("Scripts")
+    }
+    #[cfg(not(windows))]
+    {
+        venv_root.join("bin")
+    }
+}
+
+fn build_lsp_path_prefixes(plugin: &LspPlugin, workspace_root: &Path, bin: &Path) -> Vec<PathBuf> {
+    let mut prefix_dirs = Vec::new();
+    for venv_dir in &plugin.venv_dirs {
+        let candidate = venv_bin_dir(&workspace_root.join(venv_dir));
+        if candidate.is_dir() {
+            prefix_dirs.push(candidate);
+        }
+    }
+    if let Some(active_venv) = std::env::var_os("VIRTUAL_ENV")
+        && !active_venv.is_empty()
+    {
+        let candidate = venv_bin_dir(Path::new(&active_venv));
+        if candidate.is_dir() {
+            prefix_dirs.push(candidate);
+        }
+    }
+    if let Some(parent) = bin.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        prefix_dirs.push(parent.to_path_buf());
+    }
+    prefix_dirs
+}
+
+type PendingMap = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, RequestError>>>>>;
 
 struct LspClient {
     writer_tx: mpsc::UnboundedSender<Value>,
     pending: PendingMap,
     next_id: AtomicU64,
-    doc_versions: Mutex<HashMap<String, i64>>,
+    doc_states: Mutex<HashMap<String, DocState>>,
+    alive: Arc<AtomicBool>,
+    consecutive_timeouts: AtomicUsize,
+    stderr_tail: Arc<Mutex<VecDeque<String>>>,
+    last_server_error: Arc<Mutex<Option<String>>>,
+    kill_tx: Mutex<Option<oneshot::Sender<()>>>,
 }
 
 impl LspClient {
@@ -158,13 +262,15 @@ impl LspClient {
         diagnostics_sink: Option<DiagnosticsSink>,
     ) -> Result<Arc<Self>, String> {
         let bin = resolve_lsp_command(plugin, workspace_root);
+        let prefix_dirs = build_lsp_path_prefixes(plugin, workspace_root, &bin);
         let mut cmd = Command::new(&bin);
         cmd.args(&plugin.args)
             .current_dir(workspace_root)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .kill_on_drop(true);
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .env("PATH", bare_protocol::plugins::augmented_path(&prefix_dirs));
 
         for (key, value) in &plugin.env {
             cmd.env(key, value);
@@ -182,28 +288,78 @@ impl LspClient {
             .stdout
             .take()
             .ok_or_else(|| "missing LSP stdout pipe".to_string())?;
+        let stderr = child.stderr.take();
 
         let (writer_tx, mut writer_rx) = mpsc::unbounded_channel::<Value>();
+        let (kill_tx, mut kill_rx) = oneshot::channel::<()>();
         let pending: PendingMap = Arc::new(Mutex::new(HashMap::new()));
+        let alive = Arc::new(AtomicBool::new(true));
+        let stderr_tail: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(VecDeque::new()));
+        let last_server_error: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
 
+        if let Some(stderr_pipe) = stderr {
+            let tail = Arc::clone(&stderr_tail);
+            tokio::spawn(async move {
+                let mut reader = BufReader::new(stderr_pipe);
+                let mut line = String::new();
+                while let Ok(bytes) = reader.read_line(&mut line).await {
+                    if bytes == 0 {
+                        break;
+                    }
+                    let trimmed = line.trim();
+                    if !trimmed.is_empty() {
+                        let clipped = truncate_chars(trimmed, MAX_STDERR_LINE_CHARS);
+                        let mut guard = lock_unpoisoned(&tail);
+                        if guard.len() >= MAX_STDERR_LINES {
+                            guard.pop_front();
+                        }
+                        guard.push_back(clipped);
+                    }
+                    line.clear();
+                }
+            });
+        }
+
+        let pending_writer = Arc::clone(&pending);
+        let alive_writer = Arc::clone(&alive);
+        let stderr_writer = Arc::clone(&stderr_tail);
         tokio::spawn(async move {
-            while let Some(msg) = writer_rx.recv().await {
-                let Ok(body) = serde_json::to_vec(&msg) else {
-                    continue;
-                };
-                let header = format!("Content-Length: {}\r\n\r\n", body.len());
-                if stdin.write_all(header.as_bytes()).await.is_err()
-                    || stdin.write_all(&body).await.is_err()
-                    || stdin.flush().await.is_err()
-                {
-                    break;
+            loop {
+                tokio::select! {
+                    _ = &mut kill_rx => break,
+                    maybe_msg = writer_rx.recv() => {
+                        let Some(msg) = maybe_msg else {
+                            break;
+                        };
+                        let Ok(body) = serde_json::to_vec(&msg) else {
+                            continue;
+                        };
+                        let header = format!("Content-Length: {}\r\n\r\n", body.len());
+                        if stdin.write_all(header.as_bytes()).await.is_err()
+                            || stdin.write_all(&body).await.is_err()
+                            || stdin.flush().await.is_err()
+                        {
+                            break;
+                        }
+                    }
                 }
             }
+            alive_writer.store(false, Ordering::Release);
+            drop(stdin);
             let _ = child.kill().await;
+            let _ = child.wait().await;
+            if !lock_unpoisoned(&pending_writer).is_empty() {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+                drain_pending(&pending_writer, &stderr_writer);
+            }
         });
 
         let pending_reader = Arc::clone(&pending);
-        let writer_reply = writer_tx.clone();
+        let alive_reader = Arc::clone(&alive);
+        let stderr_reader = Arc::clone(&stderr_tail);
+        let error_reader = Arc::clone(&last_server_error);
+        // Use a weak sender so the reader task cannot form a strong cycle keeping writer_task alive.
+        let writer_reply = writer_tx.downgrade();
         tokio::spawn(async move {
             let mut reader = BufReader::new(stdout);
             while let Ok(Some(msg)) = read_lsp_frame(&mut reader).await {
@@ -220,7 +376,7 @@ impl LspClient {
                                 .and_then(|m| m.as_str())
                                 .unwrap_or("LSP error")
                                 .to_string();
-                            let _ = tx.send(Err(message));
+                            let _ = tx.send(Err(RequestError::Protocol(message)));
                         } else {
                             let result = msg.get("result").cloned().unwrap_or(Value::Null);
                             let _ = tx.send(Ok(result));
@@ -239,6 +395,20 @@ impl LspClient {
                     continue;
                 }
 
+                if !has_id && method == Some("window/showMessage") {
+                    if let Some(params) = msg.get("params")
+                        && params.get("type").and_then(|v| v.as_u64()) == Some(1)
+                        && let Some(message) = params.get("message").and_then(|v| v.as_str())
+                    {
+                        let trimmed = message.trim();
+                        if !trimmed.is_empty() {
+                            *lock_unpoisoned(&error_reader) =
+                                Some(truncate_chars(trimmed, MAX_STDERR_LINE_CHARS));
+                        }
+                    }
+                    continue;
+                }
+
                 if has_id && let Some(req_method) = method {
                     let result = match req_method {
                         "workspace/configuration" => {
@@ -252,31 +422,46 @@ impl LspClient {
                         }
                         _ => Value::Null,
                     };
-                    let _ = writer_reply.send(json!({
-                        "jsonrpc": "2.0",
-                        "id": msg.get("id").cloned().unwrap_or(Value::Null),
-                        "result": result,
-                    }));
+                    if let Some(tx) = writer_reply.upgrade() {
+                        let _ = tx.send(json!({
+                            "jsonrpc": "2.0",
+                            "id": msg.get("id").cloned().unwrap_or(Value::Null),
+                            "result": result,
+                        }));
+                    }
                 }
             }
 
-            let mut map = lock_unpoisoned(&pending_reader);
-            for (_, tx) in map.drain() {
-                let _ = tx.send(Err("LSP server closed unexpectedly".into()));
-            }
+            alive_reader.store(false, Ordering::Release);
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            drain_pending(&pending_reader, &stderr_reader);
         });
 
-        let client = Self {
+        let client = Arc::new(Self {
             writer_tx,
             pending,
             next_id: AtomicU64::new(1),
-            doc_versions: Mutex::new(HashMap::new()),
-        };
+            doc_states: Mutex::new(HashMap::new()),
+            alive,
+            consecutive_timeouts: AtomicUsize::new(0),
+            stderr_tail,
+            last_server_error,
+            kill_tx: Mutex::new(Some(kill_tx)),
+        });
 
         let root_uri = path_to_file_uri(workspace_root);
+        let workspace_name = workspace_root
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|n| !n.is_empty())
+            .unwrap_or("workspace");
         let init_params = json!({
             "processId": std::process::id(),
             "rootUri": root_uri,
+            "workspaceFolders": [{
+                "uri": root_uri,
+                "name": workspace_name,
+            }],
             "capabilities": {
                 "textDocument": {
                     "synchronization": { "didSave": true },
@@ -287,15 +472,42 @@ impl LspClient {
                     "publishDiagnostics": {}
                 },
                 "workspace": {
-                    "configuration": true
+                    "configuration": true,
+                    "workspaceFolders": true
                 }
             },
             "initializationOptions": plugin.initialization_options.clone().unwrap_or(Value::Null),
         });
 
-        let _ = client.request("initialize", init_params, INIT_TIMEOUT).await?;
+        if let Err(err) = client.request("initialize", init_params, INIT_TIMEOUT).await {
+            client.terminate();
+            return Err(err.into_message());
+        }
         client.notify("initialized", json!({}));
-        Ok(Arc::new(client))
+        Ok(client)
+    }
+
+    fn is_alive(&self) -> bool {
+        self.alive.load(Ordering::Acquire) && !self.writer_tx.is_closed()
+    }
+
+    fn terminate(&self) {
+        self.alive.store(false, Ordering::Release);
+        if let Some(tx) = lock_unpoisoned(&self.kill_tx).take() {
+            let _ = tx.send(());
+        }
+    }
+
+    fn record_timeout(&self) -> usize {
+        self.consecutive_timeouts.fetch_add(1, Ordering::AcqRel) + 1
+    }
+
+    fn reset_timeouts(&self) {
+        self.consecutive_timeouts.store(0, Ordering::Release);
+    }
+
+    fn server_error_hint(&self) -> Option<String> {
+        lock_unpoisoned(&self.last_server_error).clone()
     }
 
     fn notify(&self, method: &str, params: Value) {
@@ -311,7 +523,12 @@ impl LspClient {
         method: &str,
         params: Value,
         timeout: Duration,
-    ) -> Result<Value, String> {
+    ) -> Result<Value, RequestError> {
+        if !self.is_alive() {
+            return Err(RequestError::Transport(transport_closed_message(
+                &self.stderr_tail,
+            )));
+        }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
         lock_unpoisoned(&self.pending).insert(id, tx);
@@ -327,55 +544,53 @@ impl LspClient {
             .is_err()
         {
             lock_unpoisoned(&self.pending).remove(&id);
-            return Err("LSP writer closed".into());
+            return Err(RequestError::Transport(transport_closed_message(
+                &self.stderr_tail,
+            )));
         }
 
         match tokio::time::timeout(timeout, rx).await {
             Ok(Ok(result)) => result,
-            Ok(Err(_)) => Err("LSP response channel dropped".into()),
+            Ok(Err(_)) => Err(RequestError::Transport(transport_closed_message(
+                &self.stderr_tail,
+            ))),
             Err(_) => {
                 lock_unpoisoned(&self.pending).remove(&id);
-                Err(format!(
+                Err(RequestError::Timeout(format!(
                     "LSP '{method}' timed out after {}ms",
                     timeout.as_millis()
-                ))
+                )))
             }
         }
     }
 
-    fn ensure_open(&self, uri: &str, language: &str, text: &str) {
-        let mut versions = lock_unpoisoned(&self.doc_versions);
-        if versions.contains_key(uri) {
-            return;
-        }
-        versions.insert(uri.to_string(), 1);
-        drop(versions);
-        self.notify(
-            "textDocument/didOpen",
-            json!({
-                "textDocument": {
-                    "uri": uri,
-                    "languageId": language,
-                    "version": 1,
-                    "text": text,
+    fn sync_doc(&self, uri: &str, language: &str, text: &str, force_change: bool) {
+        let hash = content_hash(text);
+        let len = text.len();
+        let next_version = {
+            let mut states = lock_unpoisoned(&self.doc_states);
+            if let Some(state) = states.get_mut(uri) {
+                if !force_change && state.content_hash == hash && state.content_len == len {
+                    return;
                 }
-            }),
-        );
-    }
-
-    fn did_change(&self, uri: &str, language: &str, text: &str) {
-        let version = {
-            let mut versions = lock_unpoisoned(&self.doc_versions);
-            if let Some(v) = versions.get_mut(uri) {
-                *v += 1;
-                Some(*v)
+                state.version += 1;
+                state.content_hash = hash;
+                state.content_len = len;
+                Some(state.version)
             } else {
-                versions.insert(uri.to_string(), 1);
+                states.insert(
+                    uri.to_string(),
+                    DocState {
+                        version: 1,
+                        content_hash: hash,
+                        content_len: len,
+                    },
+                );
                 None
             }
         };
 
-        if let Some(version) = version {
+        if let Some(version) = next_version {
             self.notify(
                 "textDocument/didChange",
                 json!({
@@ -409,7 +624,7 @@ impl LspClient {
     }
 
     fn did_close(&self, uri: &str) {
-        if lock_unpoisoned(&self.doc_versions).remove(uri).is_some() {
+        if lock_unpoisoned(&self.doc_states).remove(uri).is_some() {
             self.notify(
                 "textDocument/didClose",
                 json!({
@@ -420,8 +635,13 @@ impl LspClient {
     }
 
     async fn shutdown(&self) {
-        let _ = self.request("shutdown", Value::Null, Duration::from_secs(2)).await;
-        self.notify("exit", Value::Null);
+        if self.is_alive() {
+            let _ = self
+                .request("shutdown", Value::Null, Duration::from_secs(2))
+                .await;
+            self.notify("exit", Value::Null);
+        }
+        self.terminate();
     }
 }
 
@@ -604,8 +824,10 @@ pub struct DocContext<'a> {
 /// Manages active LSP server processes keyed by `(plugin_id, workspace_root)`.
 pub struct LspManager {
     clients: Mutex<HashMap<ClientKey, Arc<LspClient>>>,
+    spawning: Mutex<HashMap<ClientKey, Arc<tokio::sync::Mutex<()>>>>,
     open_docs: Mutex<HashMap<String, ClientKey>>,
     diagnostics_sink: Option<DiagnosticsSink>,
+    request_timeout: Duration,
 }
 
 impl Default for LspManager {
@@ -622,8 +844,18 @@ impl LspManager {
     pub fn with_diagnostics_sink(diagnostics_sink: Option<DiagnosticsSink>) -> Self {
         Self {
             clients: Mutex::new(HashMap::new()),
+            spawning: Mutex::new(HashMap::new()),
             open_docs: Mutex::new(HashMap::new()),
             diagnostics_sink,
+            request_timeout: REQUEST_TIMEOUT,
+        }
+    }
+
+    #[cfg(test)]
+    fn with_request_timeout(request_timeout: Duration) -> Self {
+        Self {
+            request_timeout,
+            ..Self::new()
         }
     }
 
@@ -636,35 +868,120 @@ impl LspManager {
         let workspace_root = resolve_workspace_root(plugin, file_path, project_root);
         let key = (plugin.id.clone(), workspace_root.clone());
 
-        if let Some(existing) = lock_unpoisoned(&self.clients).get(&key).cloned() {
+        if let Some(existing) = lock_unpoisoned(&self.clients).get(&key).cloned()
+            && existing.is_alive()
+        {
             return Ok((key, existing));
+        }
+
+        let spawn_lock = {
+            let mut locks = lock_unpoisoned(&self.spawning);
+            Arc::clone(
+                locks
+                    .entry(key.clone())
+                    .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
+            )
+        };
+        let _guard = spawn_lock.lock().await;
+
+        let dead_client = {
+            let mut clients = lock_unpoisoned(&self.clients);
+            if let Some(existing) = clients.get(&key) {
+                if existing.is_alive() {
+                    return Ok((key, Arc::clone(existing)));
+                }
+                clients.remove(&key)
+            } else {
+                None
+            }
+        };
+        if let Some(dead) = dead_client {
+            dead.terminate();
         }
 
         let client =
             LspClient::spawn(plugin, &workspace_root, self.diagnostics_sink.clone()).await?;
-        let mut clients = lock_unpoisoned(&self.clients);
-        let entry = clients.entry(key.clone()).or_insert(client);
-        Ok((key, Arc::clone(entry)))
+        lock_unpoisoned(&self.clients).insert(key.clone(), Arc::clone(&client));
+        Ok((key, client))
     }
 
-    async fn prepare_doc(
+    fn evict_client(&self, key: &ClientKey, failed: &Arc<LspClient>) {
+        let removed = {
+            let mut clients = lock_unpoisoned(&self.clients);
+            if clients.get(key).is_some_and(|cur| Arc::ptr_eq(cur, failed)) {
+                clients.remove(key)
+            } else {
+                None
+            }
+        };
+        if removed.is_some() {
+            failed.terminate();
+        }
+    }
+
+    async fn prepare_doc_keyed(
         &self,
         plugin: &LspPlugin,
         doc: &DocContext<'_>,
-        sync_change: bool,
-    ) -> Result<(Arc<LspClient>, String), String> {
+        force_change: bool,
+    ) -> Result<(ClientKey, Arc<LspClient>, String), String> {
         let file_path = Path::new(doc.path);
         let (key, client) = self
             .get_or_spawn(plugin, file_path, doc.project_root.map(Path::new))
             .await?;
         let uri = path_to_file_uri(file_path);
-        if sync_change {
-            client.did_change(&uri, doc.language, doc.content);
-        } else {
-            client.ensure_open(&uri, doc.language, doc.content);
+        client.sync_doc(&uri, doc.language, doc.content, force_change);
+        lock_unpoisoned(&self.open_docs).insert(doc.path.to_string(), key.clone());
+        Ok((key, client, uri))
+    }
+
+    async fn request_with_recovery(
+        &self,
+        plugin: &LspPlugin,
+        doc: &DocContext<'_>,
+        method: &str,
+        params: Value,
+    ) -> Result<(ClientKey, Arc<LspClient>, Value), String> {
+        for attempt in 0..2 {
+            let (key, client, uri) = self.prepare_doc_keyed(plugin, doc, false).await?;
+            let mut req_params = params.clone();
+            if let Some(obj) = req_params.as_object_mut() {
+                obj.insert("textDocument".into(), json!({ "uri": uri }));
+            }
+
+            match client
+                .request(method, req_params, self.request_timeout)
+                .await
+            {
+                Ok(value) => {
+                    client.reset_timeouts();
+                    return Ok((key, client, value));
+                }
+                Err(RequestError::Transport(msg)) => {
+                    self.evict_client(&key, &client);
+                    if attempt == 0 {
+                        continue;
+                    }
+                    return Err(msg);
+                }
+                Err(RequestError::Timeout(msg)) => {
+                    if client.record_timeout() >= CONSECUTIVE_TIMEOUTS_BEFORE_RESTART {
+                        self.evict_client(&key, &client);
+                    }
+                    return Err(msg);
+                }
+                Err(RequestError::Protocol(msg)) => {
+                    client.reset_timeouts();
+                    if let Some(hint) = client.server_error_hint()
+                        && !msg.contains(&hint)
+                    {
+                        return Err(format!("{msg} ({hint})"));
+                    }
+                    return Err(msg);
+                }
+            }
         }
-        lock_unpoisoned(&self.open_docs).insert(doc.path.to_string(), key);
-        Ok((client, uri))
+        Err("LSP request failed after retry".into())
     }
 
     async fn position_request(
@@ -675,26 +992,26 @@ impl LspManager {
         line: u32,
         col: u32,
     ) -> Result<Value, String> {
-        let (client, uri) = self.prepare_doc(plugin, doc, false).await?;
-        client
-            .request(
+        let (_, _, value) = self
+            .request_with_recovery(
+                plugin,
+                doc,
                 method,
                 json!({
-                    "textDocument": { "uri": uri },
                     "position": { "line": line, "character": col },
                 }),
-                REQUEST_TIMEOUT,
             )
-            .await
+            .await?;
+        Ok(value)
     }
 
     pub async fn did_open(&self, plugin: &LspPlugin, doc: &DocContext<'_>) -> Result<(), String> {
-        let _ = self.prepare_doc(plugin, doc, false).await?;
+        let _ = self.prepare_doc_keyed(plugin, doc, false).await?;
         Ok(())
     }
 
     pub async fn did_change(&self, plugin: &LspPlugin, doc: &DocContext<'_>) -> Result<(), String> {
-        let _ = self.prepare_doc(plugin, doc, true).await?;
+        let _ = self.prepare_doc_keyed(plugin, doc, true).await?;
         Ok(())
     }
 
@@ -749,16 +1066,15 @@ impl LspManager {
         line: u32,
         col: u32,
     ) -> Result<Vec<LspLocation>, String> {
-        let (client, uri) = self.prepare_doc(plugin, doc, false).await?;
-        let result = client
-            .request(
+        let (_, _, result) = self
+            .request_with_recovery(
+                plugin,
+                doc,
                 "textDocument/references",
                 json!({
-                    "textDocument": { "uri": uri },
                     "position": { "line": line, "character": col },
                     "context": { "includeDeclaration": true },
                 }),
-                REQUEST_TIMEOUT,
             )
             .await?;
         Ok(parse_locations(result))
@@ -771,15 +1087,14 @@ impl LspManager {
         line: u32,
         col: u32,
     ) -> Result<Option<LspCallHierarchy>, String> {
-        let (client, uri) = self.prepare_doc(plugin, doc, false).await?;
-        let prepared = client
-            .request(
+        let (key, client, prepared) = self
+            .request_with_recovery(
+                plugin,
+                doc,
                 "textDocument/prepareCallHierarchy",
                 json!({
-                    "textDocument": { "uri": uri },
                     "position": { "line": line, "character": col },
                 }),
-                REQUEST_TIMEOUT,
             )
             .await?;
 
@@ -800,14 +1115,20 @@ impl LspManager {
         let incoming_fut = client.request(
             "callHierarchy/incomingCalls",
             json!({ "item": raw_item }),
-            REQUEST_TIMEOUT,
+            self.request_timeout,
         );
         let outgoing_fut = client.request(
             "callHierarchy/outgoingCalls",
             json!({ "item": raw_item }),
-            REQUEST_TIMEOUT,
+            self.request_timeout,
         );
         let (incoming_res, outgoing_res) = tokio::join!(incoming_fut, outgoing_fut);
+
+        if matches!(incoming_res, Err(RequestError::Transport(_)))
+            || matches!(outgoing_res, Err(RequestError::Transport(_)))
+        {
+            self.evict_client(&key, &client);
+        }
 
         let callers = incoming_res.map(parse_incoming_calls).unwrap_or_default();
         let callees = outgoing_res.map(parse_outgoing_calls).unwrap_or_default();
@@ -1021,6 +1342,292 @@ while True:
         assert_eq!(diags[0].diagnostics[0].severity, 1);
         assert_eq!(diags[0].diagnostics[0].message, "boom");
 
+        manager.shutdown_all().await;
+    }
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(label: &str) -> Self {
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            let id = NEXT.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "bare-lsp-{label}-{}-{id}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&path);
+            std::fs::create_dir_all(&path).expect("create temp dir");
+            Self(path)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn mock_plugin(id: &str, script: &str) -> LspPlugin {
+        LspPlugin {
+            id: id.into(),
+            name: "Mock LSP".into(),
+            languages: vec!["plaintext".into()],
+            extensions: vec!["txt".into()],
+            command: "python3".into(),
+            args: vec!["-u".into(), "-c".into(), script.into()],
+            initialization_options: None,
+            root_markers: vec![],
+            env: BTreeMap::new(),
+            venv_dirs: vec![],
+            source_path: String::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn deduplicates_concurrent_spawns_for_same_workspace() {
+        let dir = TempDir::new("dedup");
+        let pid_log = dir.0.join("pids.log");
+        let doc_path = dir.0.join("file.txt");
+        std::fs::write(&doc_path, "hello\n").expect("write file");
+        let script = format!(
+            r#"
+import json, os, sys, time
+with open({pid_log:?}, "a") as f:
+    f.write(f"{{os.getpid()}}\n")
+def send(obj):
+    body = json.dumps(obj).encode()
+    sys.stdout.buffer.write(f"Content-Length: {{len(body)}}\r\n\r\n".encode() + body)
+    sys.stdout.buffer.flush()
+def read():
+    hdrs = {{}}
+    while True:
+        line = sys.stdin.buffer.readline()
+        if not line: return None
+        s = line.decode().strip()
+        if not s: break
+        k, v = s.split(":", 1)
+        hdrs[k.strip().lower()] = v.strip()
+    return json.loads(sys.stdin.buffer.read(int(hdrs["content-length"])).decode())
+while True:
+    msg = read()
+    if msg is None: break
+    m = msg.get("method")
+    if m == "initialize":
+        time.sleep(0.1)
+        send({{"jsonrpc":"2.0","id":msg["id"],"result":{{"capabilities":{{"definitionProvider":True}}}}}})
+    elif m == "textDocument/definition":
+        send({{"jsonrpc":"2.0","id":msg["id"],"result":[{{"uri":{uri:?},"range":{{"start":{{"line":0,"character":0}},"end":{{"line":0,"character":5}}}}}}]}})
+    elif m == "shutdown":
+        send({{"jsonrpc":"2.0","id":msg["id"],"result":None}})
+    elif m == "exit":
+        break
+"#,
+            pid_log = pid_log.display().to_string(),
+            uri = path_to_file_uri(&doc_path),
+        );
+
+        let manager = Arc::new(LspManager::new());
+        let plugin = mock_plugin("dedup", &script);
+        let root_str = dir.0.display().to_string();
+        let file_str = doc_path.display().to_string();
+
+        let mut tasks = Vec::new();
+        for _ in 0..4 {
+            let mgr = Arc::clone(&manager);
+            let p = plugin.clone();
+            let root = root_str.clone();
+            let file = file_str.clone();
+            tasks.push(tokio::spawn(async move {
+                let doc = DocContext {
+                    path: &file,
+                    language: "plaintext",
+                    content: "hello\n",
+                    project_root: Some(&root),
+                };
+                mgr.goto_definition(&p, &doc, 0, 0).await
+            }));
+        }
+        for task in tasks {
+            let locs = task.await.expect("join").expect("definition ok");
+            assert_eq!(locs.len(), 1);
+        }
+
+        let pids: Vec<&str> = std::fs::read_to_string(&pid_log)
+            .expect("read pid log")
+            .leak()
+            .lines()
+            .collect();
+        assert_eq!(pids.len(), 1, "expected exactly 1 spawned LSP, got {pids:?}");
+        manager.shutdown_all().await;
+    }
+
+    #[tokio::test]
+    async fn recovers_automatically_after_lsp_crash_and_passes_augmented_path() {
+        let dir = TempDir::new("crash-recover");
+        let venv_bin = dir.0.join(".venv/bin");
+        std::fs::create_dir_all(&venv_bin).expect("create venv bin");
+        let count_file = dir.0.join("count.txt");
+        let doc_path = dir.0.join("main.txt");
+        std::fs::write(&doc_path, "fn main() {}\n").expect("write doc");
+        let script = format!(
+            r#"
+import json, os, sys
+if {venv_bin:?} not in os.environ.get("PATH", "").split(os.pathsep):
+    sys.stderr.write("missing augmented venv PATH\n")
+    sys.exit(2)
+count_path = {count_file:?}
+n = int(open(count_path).read()) if os.path.exists(count_path) else 0
+open(count_path, "w").write(str(n + 1))
+def send(obj):
+    body = json.dumps(obj).encode()
+    sys.stdout.buffer.write(f"Content-Length: {{len(body)}}\r\n\r\n".encode() + body)
+    sys.stdout.buffer.flush()
+def read():
+    hdrs = {{}}
+    while True:
+        line = sys.stdin.buffer.readline()
+        if not line: return None
+        s = line.decode().strip()
+        if not s: break
+        k, v = s.split(":", 1)
+        hdrs[k.strip().lower()] = v.strip()
+    return json.loads(sys.stdin.buffer.read(int(hdrs["content-length"])).decode())
+reqs = 0
+while True:
+    msg = read()
+    if msg is None: break
+    m = msg.get("method")
+    if m == "initialize":
+        send({{"jsonrpc":"2.0","id":msg["id"],"result":{{"capabilities":{{"definitionProvider":True}}}}}})
+    elif m == "textDocument/definition":
+        reqs += 1
+        if n == 0 and reqs == 2:
+            sys.exit(1)
+        send({{"jsonrpc":"2.0","id":msg["id"],"result":[{{"uri":{uri:?},"range":{{"start":{{"line":0,"character":3}},"end":{{"line":0,"character":7}}}}}}]}})
+    elif m == "shutdown":
+        send({{"jsonrpc":"2.0","id":msg["id"],"result":None}})
+    elif m == "exit":
+        break
+"#,
+            venv_bin = venv_bin.display().to_string(),
+            count_file = count_file.display().to_string(),
+            uri = path_to_file_uri(&doc_path),
+        );
+
+        let mut plugin = mock_plugin("crash", &script);
+        plugin.venv_dirs = vec![".venv".into()];
+        let manager = LspManager::new();
+        let doc = DocContext {
+            path: &doc_path.display().to_string(),
+            language: "plaintext",
+            content: "fn main() {}\n",
+            project_root: Some(&dir.0.display().to_string()),
+        };
+
+        let first = manager.goto_definition(&plugin, &doc, 0, 3).await.expect("first def");
+        assert_eq!(first.len(), 1);
+        let second = manager.goto_definition(&plugin, &doc, 0, 3).await.expect("recovered def");
+        assert_eq!(second.len(), 1);
+        assert_eq!(second[0].line, 1);
+        assert_eq!(second[0].col, 4);
+        let spawns: usize = std::fs::read_to_string(&count_file)
+            .expect("read count")
+            .trim()
+            .parse()
+            .expect("parse count");
+        assert_eq!(spawns, 2, "expected one automatic respawn after crash");
+        manager.shutdown_all().await;
+    }
+
+    #[tokio::test]
+    async fn captures_stderr_on_startup_failure() {
+        let dir = TempDir::new("stderr");
+        let doc_path = dir.0.join("a.txt");
+        std::fs::write(&doc_path, "x\n").expect("write doc");
+        let plugin = mock_plugin(
+            "stderr",
+            "import sys; sys.stderr.write('boom-from-stderr\\n'); sys.stderr.flush(); sys.exit(1)",
+        );
+        let manager = LspManager::new();
+        let doc = DocContext {
+            path: &doc_path.display().to_string(),
+            language: "plaintext",
+            content: "x\n",
+            project_root: Some(&dir.0.display().to_string()),
+        };
+
+        let err = manager.did_open(&plugin, &doc).await.expect_err("expected failure");
+        assert!(
+            err.contains("boom-from-stderr"),
+            "expected stderr detail in error, got: {err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn evicts_hung_lsp_after_consecutive_timeouts() {
+        let dir = TempDir::new("timeout-evict");
+        let marker = dir.0.join("spawned.txt");
+        let doc_path = dir.0.join("hang.txt");
+        std::fs::write(&doc_path, "hello\n").expect("write doc");
+        let script = format!(
+            r#"
+import json, os, sys, time
+marker = {marker:?}
+is_first = not os.path.exists(marker)
+open(marker, "w").write("1" if is_first else "2")
+def send(obj):
+    body = json.dumps(obj).encode()
+    sys.stdout.buffer.write(f"Content-Length: {{len(body)}}\r\n\r\n".encode() + body)
+    sys.stdout.buffer.flush()
+def read():
+    hdrs = {{}}
+    while True:
+        line = sys.stdin.buffer.readline()
+        if not line: return None
+        s = line.decode().strip()
+        if not s: break
+        k, v = s.split(":", 1)
+        hdrs[k.strip().lower()] = v.strip()
+    return json.loads(sys.stdin.buffer.read(int(hdrs["content-length"])).decode())
+while True:
+    msg = read()
+    if msg is None: break
+    m = msg.get("method")
+    if m == "initialize":
+        send({{"jsonrpc":"2.0","id":msg["id"],"result":{{"capabilities":{{"definitionProvider":True}}}}}})
+    elif m == "textDocument/definition":
+        if is_first:
+            time.sleep(5.0)
+        send({{"jsonrpc":"2.0","id":msg["id"],"result":[{{"uri":{uri:?},"range":{{"start":{{"line":0,"character":0}},"end":{{"line":0,"character":5}}}}}}]}})
+    elif m == "shutdown":
+        send({{"jsonrpc":"2.0","id":msg["id"],"result":None}})
+    elif m == "exit":
+        break
+"#,
+            marker = marker.display().to_string(),
+            uri = path_to_file_uri(&doc_path),
+        );
+
+        let manager = LspManager::with_request_timeout(Duration::from_millis(120));
+        let plugin = mock_plugin("hang", &script);
+        let doc = DocContext {
+            path: &doc_path.display().to_string(),
+            language: "plaintext",
+            content: "hello\n",
+            project_root: Some(&dir.0.display().to_string()),
+        };
+
+        let e1 = manager.goto_definition(&plugin, &doc, 0, 0).await.expect_err("timeout 1");
+        assert!(e1.contains("timed out"), "unexpected error: {e1}");
+        let e2 = manager.goto_definition(&plugin, &doc, 0, 0).await.expect_err("timeout 2");
+        assert!(e2.contains("timed out"), "unexpected error: {e2}");
+
+        let recovered = manager
+            .goto_definition(&plugin, &doc, 0, 0)
+            .await
+            .expect("recovered after eviction");
+        assert_eq!(recovered.len(), 1);
+        assert_eq!(std::fs::read_to_string(&marker).expect("read marker"), "2");
         manager.shutdown_all().await;
     }
 }

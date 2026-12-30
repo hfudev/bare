@@ -42,6 +42,7 @@ import { tags as t } from "@lezer/highlight";
 import { type MutableRefObject, useEffect, useRef, useState } from "react";
 
 import {
+  errorMessage,
   isMacPlatform,
   lspCallHierarchy,
   type LspCallHierarchy,
@@ -354,6 +355,20 @@ function syncDocContent(view: EditorView, content: string): void {
   });
 }
 
+function formatLspError(label: string, err: unknown): string {
+  const raw = errorMessage(err);
+  const firstLine = raw
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .find((line) => line.length > 0);
+  if (!firstLine) {
+    return `${label} unavailable`;
+  }
+  const clipped =
+    firstLine.length > 140 ? `${firstLine.slice(0, 137)}...` : firstLine;
+  return `${label}: ${clipped}`;
+}
+
 function posToLsp(view: EditorView, pos: number): { line: number; col: number } {
   const clamped = Math.max(0, Math.min(pos, view.state.doc.length));
   const line = view.state.doc.lineAt(clamped);
@@ -521,15 +536,13 @@ export function CodeMirrorEditor({
           silentEmpty,
         );
       })
-      .catch(() => {
-        if (!silentEmpty) {
-          onShowLocationsRef.current(
-            "Definitions",
-            symbol,
-            [],
-            "Definition unavailable",
-          );
-        }
+      .catch((err) => {
+        onShowLocationsRef.current(
+          "Definitions",
+          symbol,
+          [],
+          formatLspError("Definition error", err),
+        );
       });
   };
 
@@ -552,12 +565,12 @@ export function CodeMirrorEditor({
           "No implementation found",
         );
       })
-      .catch(() => {
+      .catch((err) => {
         onShowLocationsRef.current(
           "Implementations",
           symbol,
           [],
-          "Implementation unavailable",
+          formatLspError("Implementation error", err),
         );
       });
   };
@@ -581,12 +594,12 @@ export function CodeMirrorEditor({
           "No references found",
         );
       })
-      .catch(() => {
+      .catch((err) => {
         onShowLocationsRef.current(
           "References",
           symbol,
           [],
-          "References unavailable",
+          formatLspError("References error", err),
         );
       });
   };
@@ -608,8 +621,11 @@ export function CodeMirrorEditor({
           onCallHierarchyRef.current(null, "No call hierarchy at cursor");
         }
       })
-      .catch(() => {
-        onCallHierarchyRef.current(null, "Call hierarchy unavailable");
+      .catch((err) => {
+        onCallHierarchyRef.current(
+          null,
+          formatLspError("Call hierarchy error", err),
+        );
       });
   };
 
@@ -694,7 +710,9 @@ export function CodeMirrorEditor({
           if (hoverProbeRef.current.seq !== reqSeq) {
             return;
           }
-          hoverProbeRef.current.cached = { key: cacheKey, locations };
+          if (locations.length > 0) {
+            hoverProbeRef.current.cached = { key: cacheKey, locations };
+          }
           if (!modHeldRef.current || viewRef.current !== view) {
             return;
           }
@@ -760,7 +778,7 @@ export function CodeMirrorEditor({
               ? hoverProbeRef.current.cached.locations
               : undefined;
           clearDefLink(view);
-          if (cached !== undefined) {
+          if (cached && cached.length > 0) {
             handleResolvedLocations(
               "Definitions",
               wordTextAt(view, pos),
