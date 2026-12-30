@@ -811,6 +811,14 @@
     font-weight: 500;
   }
 
+  .tree-row--ignored {
+    opacity: 0.52;
+  }
+
+  .tree-row--ignored:hover,
+  .tree-row--ignored.tree-row--active {
+    opacity: 0.88;
+  }
 
   .tree-chevron {
     inline-size: 10px;

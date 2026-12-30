@@ -1,6 +1,8 @@
 //! `.gitignore`-aware project file tree, quick open listing, text search, and file sync helpers.
 
 use std::cmp::Ordering;
+use std::collections::HashSet;
+use std::ffi::OsString;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
@@ -19,6 +21,7 @@ pub struct FileEntry {
     pub rel_path: String,
     pub abs_path: String,
     pub is_dir: bool,
+    pub ignored: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -118,29 +121,43 @@ fn sort_dir_entries(entries: &mut [FileEntry]) {
     });
 }
 
-/// Lists direct children of `rel_path` inside `root_path`, honoring `.gitignore` rules.
+/// Lists direct children of `rel_path` inside `root_path`, showing `.gitignore`d entries dimmed
+/// while keeping `.git` hidden.
 pub fn list_directory(root_path: &str, rel_path: &str) -> Result<Vec<FileEntry>, String> {
     let (root, target) = resolve_contained_dir(root_path, rel_path)?;
+    let non_ignored: HashSet<OsString> = new_walker(&target)
+        .max_depth(Some(1))
+        .build()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.depth() == 1)
+        .map(|entry| entry.file_name().to_os_string())
+        .collect();
+
+    let read_dir = fs::read_dir(&target)
+        .map_err(|err| format!("failed to read directory {}: {err}", target.display()))?;
     let mut entries = Vec::new();
 
-    for result in new_walker(&target).max_depth(Some(1)).build() {
+    for result in read_dir {
         let Ok(entry) = result else {
             continue;
         };
-        if entry.depth() == 0 {
+        let file_name = entry.file_name();
+        if file_name == ".git" {
             continue;
         }
         let path = entry.path();
         let is_dir = entry
             .file_type()
-            .map(|ft| ft.is_dir())
-            .unwrap_or_else(|| path.is_dir());
-        let name = entry.file_name().to_string_lossy().into_owned();
+            .map(|ft| ft.is_dir() || (ft.is_symlink() && path.is_dir()))
+            .unwrap_or_else(|_| path.is_dir());
+        let ignored = !non_ignored.contains(&file_name);
+        let name = file_name.to_string_lossy().into_owned();
         entries.push(FileEntry {
             name,
-            rel_path: to_rel_path(&root, path),
+            rel_path: to_rel_path(&root, &path),
             abs_path: path.display().to_string(),
             is_dir,
+            ignored,
         });
     }
 
@@ -148,7 +165,13 @@ pub fn list_directory(root_path: &str, rel_path: &str) -> Result<Vec<FileEntry>,
     Ok(entries)
 }
 
-/// Walks regular files under `root_path`, honoring `.gitignore` rules, capped at `limit`.
+fn is_env_file_name(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    lower == ".env" || lower.starts_with(".env.")
+}
+
+/// Walks regular files under `root_path`, honoring `.gitignore` rules while also surfacing
+/// `.env` / `.env.*` files inside non-ignored directories, capped at `limit`.
 pub fn list_project_files(root_path: &str, limit: Option<usize>) -> Result<Vec<ProjectFile>, String> {
     let root = fs::canonicalize(root_path)
         .map_err(|err| format!("invalid project root {root_path}: {err}"))?;
@@ -158,20 +181,47 @@ pub fn list_project_files(root_path: &str, limit: Option<usize>) -> Result<Vec<P
 
     let cap = limit.unwrap_or(DEFAULT_FILE_LIMIT).max(1);
     let mut files = Vec::new();
+    let mut seen: HashSet<PathBuf> = HashSet::new();
 
     for result in new_walker(&root).build() {
         let Ok(entry) = result else {
             continue;
         };
-        if !entry.file_type().is_some_and(|ft| ft.is_file()) {
+        let Some(ft) = entry.file_type() else {
             continue;
+        };
+        if ft.is_file() {
+            let path = entry.path().to_path_buf();
+            if seen.insert(path.clone()) {
+                files.push(ProjectFile {
+                    name: entry.file_name().to_string_lossy().into_owned(),
+                    rel_path: to_rel_path(&root, &path),
+                    abs_path: path.display().to_string(),
+                });
+            }
+        } else if ft.is_dir() {
+            let Ok(dir_entries) = fs::read_dir(entry.path()) else {
+                continue;
+            };
+            for child in dir_entries.flatten() {
+                if files.len() >= cap {
+                    break;
+                }
+                let child_name = child.file_name().to_string_lossy().into_owned();
+                if !is_env_file_name(&child_name) {
+                    continue;
+                }
+                let child_path = child.path();
+                if child.file_type().is_ok_and(|cft| cft.is_file()) && seen.insert(child_path.clone())
+                {
+                    files.push(ProjectFile {
+                        name: child_name,
+                        rel_path: to_rel_path(&root, &child_path),
+                        abs_path: child_path.display().to_string(),
+                    });
+                }
+            }
         }
-        let path = entry.path();
-        files.push(ProjectFile {
-            name: entry.file_name().to_string_lossy().into_owned(),
-            rel_path: to_rel_path(&root, path),
-            abs_path: path.display().to_string(),
-        });
         if files.len() >= cap {
             break;
         }
@@ -391,7 +441,8 @@ mod tests {
         // Initialize a `.git` marker directory so `ignore` treats `.gitignore` as active.
         fs::create_dir_all(root.join(".git")).expect("create .git dir");
         fs::write(root.join(".git/config"), "needle in git\n").expect("write .git/config");
-        fs::write(root.join(".gitignore"), "ignored.log\nbuild/\n").expect("write .gitignore");
+        fs::write(root.join(".gitignore"), ".env\nignored.log\nbuild/\n").expect("write .gitignore");
+        fs::write(root.join(".env"), "SECRET=1\n").expect("write .env");
         fs::write(root.join("ignored.log"), "needle ignored\n").expect("write ignored.log");
         fs::create_dir_all(root.join("build")).expect("create build dir");
         fs::write(root.join("build/out.txt"), "needle build\n").expect("write build/out.txt");
@@ -402,16 +453,21 @@ mod tests {
         let root_str = root.display().to_string();
 
         let top = list_directory(&root_str, "").expect("list root dir");
-        let top_names: Vec<&str> = top.iter().map(|entry| entry.name.as_str()).collect();
-        assert!(top_names.contains(&"src"));
-        assert!(top_names.contains(&".gitignore"));
-        assert!(!top_names.contains(&".git"));
-        assert!(!top_names.contains(&"build"));
-        assert!(!top_names.contains(&"ignored.log"));
+        let find_entry = |name: &str| top.iter().find(|entry| entry.name == name);
+        assert!(find_entry("src").is_some_and(|e| !e.ignored));
+        assert!(find_entry(".gitignore").is_some_and(|e| !e.ignored));
+        assert!(find_entry(".env").is_some_and(|e| e.ignored));
+        assert!(find_entry("ignored.log").is_some_and(|e| e.ignored));
+        assert!(find_entry("build").is_some_and(|e| e.ignored));
+        assert!(find_entry(".git").is_none());
+
+        let build_entries = list_directory(&root_str, "build").expect("list ignored build dir");
+        assert!(build_entries.iter().any(|entry| entry.name == "out.txt"));
 
         let files = list_project_files(&root_str, None).expect("list files");
         let rels: Vec<&str> = files.iter().map(|file| file.rel_path.as_str()).collect();
         assert!(rels.contains(&"src/main.rs"));
+        assert!(rels.contains(&".env"));
         assert!(!rels.iter().any(|p| p.starts_with(".git/")));
         assert!(!rels.contains(&"ignored.log"));
         assert!(!rels.contains(&"build/out.txt"));

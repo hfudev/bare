@@ -101,7 +101,11 @@ export function FileTree({
     [childrenByDir, expanded, loadDir, projectRoot],
   );
 
-  const renderNodes = (relDir: string, depth: number) => {
+  const renderNodes = (
+    relDir: string,
+    depth: number,
+    parentIgnored = false,
+  ) => {
     const nodes = childrenByDir[relDir] ?? [];
     if (nodes.length === 0) {
       return null;
@@ -110,13 +114,15 @@ export function FileTree({
     return nodes.map((entry) => {
       const isExpanded = Boolean(expanded[entry.rel_path]);
       const isActive = !entry.is_dir && entry.abs_path === activeFilePath;
+      const isIgnored = Boolean(entry.ignored || parentIgnored);
+      const rowClasses = ["tree-row"];
+      if (isActive) rowClasses.push("tree-row--active");
+      if (isIgnored) rowClasses.push("tree-row--ignored");
       return (
         <div key={entry.rel_path}>
           <button
             type="button"
-            className={
-              isActive ? "tree-row tree-row--active" : "tree-row"
-            }
+            className={rowClasses.join(" ")}
             style={{ paddingInlineStart: `${10 + depth * 14}px` }}
             onClick={() => {
               if (entry.is_dir) {
@@ -125,7 +131,7 @@ export function FileTree({
                 onOpenFile(entry.abs_path, entry.rel_path);
               }
             }}
-            title={entry.rel_path}
+            title={isIgnored ? `${entry.rel_path} (ignored)` : entry.rel_path}
           >
             <span className="tree-chevron" aria-hidden="true">
               {entry.is_dir ? (isExpanded ? "▾" : "▸") : ""}
@@ -136,7 +142,9 @@ export function FileTree({
               {entry.name}
             </span>
           </button>
-          {entry.is_dir && isExpanded ? renderNodes(entry.rel_path, depth + 1) : null}
+          {entry.is_dir && isExpanded
+            ? renderNodes(entry.rel_path, depth + 1, isIgnored)
+            : null}
         </div>
       );
     });
@@ -154,7 +162,7 @@ export function FileTree({
     <div className="file-tree-wrap">
       <div className="explorer-toolbar">
         <span className="explorer-meta">
-          {loading ? "Loading…" : ".gitignore aware"}
+          {loading ? "Loading…" : "Files"}
         </span>
         <button
           type="button"

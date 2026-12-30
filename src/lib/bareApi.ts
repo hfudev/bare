@@ -179,6 +179,7 @@ export interface FileEntry {
   rel_path: string;
   abs_path: string;
   is_dir: boolean;
+  ignored?: boolean;
 }
 
 export interface ProjectFile {
