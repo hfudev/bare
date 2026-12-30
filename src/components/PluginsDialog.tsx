@@ -2,6 +2,9 @@ import { type FormEvent, useCallback, useEffect, useRef, useState } from "react"
 
 import {
   type CatalogItemStatus,
+  doctorCheck,
+  doctorFix,
+  type DoctorReport,
   errorMessage,
   installPlugin,
   listPluginCatalog,
@@ -38,6 +41,7 @@ export function PluginsDialog({
 }: PluginsDialogProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const [items, setItems] = useState<CatalogItemStatus[]>([]);
+  const [doctorReport, setDoctorReport] = useState<DoctorReport | null>(null);
   const [loading, setLoading] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [urlDraft, setUrlDraft] = useState("");
@@ -48,8 +52,12 @@ export function PluginsDialog({
     setLoading(true);
     setError(null);
     try {
-      const list = await listPluginCatalog();
+      const [list, report] = await Promise.all([
+        listPluginCatalog(),
+        doctorCheck(),
+      ]);
       setItems(list);
+      setDoctorReport(report);
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -141,6 +149,35 @@ export function PluginsDialog({
     }
   };
 
+  const handleDoctor = async (targets?: string[]) => {
+    const key = targets && targets.length === 1 ? targets[0] : "__doctor__";
+    setBusyId(key);
+    setError(null);
+    setMessage(null);
+    try {
+      const report = await doctorFix(targets);
+      const errors = report.plugins
+        .filter((p) => p.error)
+        .map((p) => `${p.id}: ${p.error}`);
+      const msgs = report.plugins.flatMap((p) =>
+        p.messages.map((m) => `${p.id}: ${m}`),
+      );
+      if (errors.length > 0) {
+        setError(errors.join(" · "));
+      }
+      if (msgs.length > 0) {
+        setMessage(msgs.join(" · "));
+      } else if (report.missing_count === 0) {
+        setMessage("All installed language binaries are ready");
+      }
+      await Promise.all([loadCatalog(), onChanged()]);
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   const handleUrlSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const url = urlDraft.trim();
@@ -158,6 +195,10 @@ export function PluginsDialog({
   const renderRow = (item: CatalogItemStatus) => {
     const isBusy = busyId === item.id;
     const badge = binaryBadge(item);
+    const hasMissingBinary =
+      item.kind === "language" &&
+      ((Boolean(item.lsp_command) && !item.lsp_installed) ||
+        (Boolean(item.formatter_command) && !item.formatter_installed));
     return (
       <div key={item.id} className="plugin-row">
         <div className="plugin-info">
@@ -167,16 +208,28 @@ export function PluginsDialog({
           </div>
           <span className="plugin-desc">{item.description}</span>
         </div>
-        <div className="plugin-actions">
+        <div className="plugin-actions header-actions">
           {item.installed ? (
-            <button
-              type="button"
-              className="mini-button"
-              disabled={busyId !== null}
-              onClick={() => void handleRemove(item.id)}
-            >
-              {isBusy ? "Removing…" : "Remove"}
-            </button>
+            <>
+              {hasMissingBinary ? (
+                <button
+                  type="button"
+                  className="mini-button mini-button--accent"
+                  disabled={busyId !== null}
+                  onClick={() => void handleDoctor([item.id])}
+                >
+                  {isBusy ? "Downloading…" : "Download"}
+                </button>
+              ) : null}
+              <button
+                type="button"
+                className="mini-button"
+                disabled={busyId !== null}
+                onClick={() => void handleRemove(item.id)}
+              >
+                {isBusy ? "Working…" : "Remove"}
+              </button>
+            </>
           ) : (
             <button
               type="button"
@@ -204,6 +257,29 @@ export function PluginsDialog({
         <div className="plugins-head">
           <span className="plugins-title">Plugins</span>
           <div className="header-actions">
+            <button
+              type="button"
+              className={
+                (doctorReport?.missing_count ?? 0) > 0
+                  ? "mini-button mini-button--accent"
+                  : "mini-button"
+              }
+              disabled={busyId !== null || loading}
+              onClick={() => {
+                if ((doctorReport?.missing_count ?? 0) > 0) {
+                  void handleDoctor();
+                } else {
+                  void loadCatalog();
+                }
+              }}
+              title="Check and download missing LSP/formatter binaries"
+            >
+              {busyId === "__doctor__"
+                ? "Downloading…"
+                : (doctorReport?.missing_count ?? 0) > 0
+                  ? `Doctor · Download Missing (${doctorReport?.missing_count})`
+                  : "Doctor ✓"}
+            </button>
             <button
               type="button"
               className="mini-button"

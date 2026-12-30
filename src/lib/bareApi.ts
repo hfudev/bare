@@ -458,8 +458,43 @@ export function reloadPlugins(): Promise<PluginRegistrySnapshot> {
   return invoke<PluginRegistrySnapshot>("reload_plugins");
 }
 
+export interface DoctorBinaryStatus {
+  role: string;
+  command: string;
+  resolved_path: string | null;
+  installed: boolean;
+}
+
+export interface DoctorPluginStatus {
+  id: string;
+  name: string;
+  installed: boolean;
+  ready: boolean;
+  binaries: DoctorBinaryStatus[];
+  messages: string[];
+  error: string | null;
+}
+
+export interface DoctorReport {
+  plugins: DoctorPluginStatus[];
+  ready_count: number;
+  missing_count: number;
+}
+
 export function listPluginCatalog(): Promise<CatalogItemStatus[]> {
   return invoke<CatalogItemStatus[]>("list_plugin_catalog");
+}
+
+export function doctorCheck(targets?: string[]): Promise<DoctorReport> {
+  return invoke<DoctorReport>("doctor_check", {
+    targets: targets ?? null,
+  });
+}
+
+export function doctorFix(targets?: string[]): Promise<DoctorReport> {
+  return invoke<DoctorReport>("doctor_fix", {
+    targets: targets ?? null,
+  });
 }
 
 export function installPlugin(target: string): Promise<InstallResult> {

@@ -34,6 +34,35 @@ pub struct InstallResult {
     pub messages: Vec<String>,
 }
 
+/// Binary readiness entry reported by `bare doctor` and the in-app Plugins dialog.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DoctorBinaryStatus {
+    pub role: String,
+    pub command: String,
+    pub resolved_path: Option<String>,
+    pub installed: bool,
+}
+
+/// Per-plugin status returned by `doctor_check` and `doctor_fix`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DoctorPluginStatus {
+    pub id: String,
+    pub name: String,
+    pub installed: bool,
+    pub ready: bool,
+    pub binaries: Vec<DoctorBinaryStatus>,
+    pub messages: Vec<String>,
+    pub error: Option<String>,
+}
+
+/// Aggregate result returned by `doctor_check` and `doctor_fix`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DoctorReport {
+    pub plugins: Vec<DoctorPluginStatus>,
+    pub ready_count: usize,
+    pub missing_count: usize,
+}
+
 struct CatalogEntry {
     id: &'static str,
     name: &'static str,
@@ -444,6 +473,20 @@ fn manifest_path_for(plugins_root: &Path, kind: &str, id: &str) -> PathBuf {
     }
 }
 
+/// Resolves a catalog plugin binary, including Python (`pyright-langserver`) and macOS `clangd` fallbacks.
+fn resolve_catalog_binary(config_root: &Path, plugin_id: &str, command: &str) -> Option<PathBuf> {
+    if let Some(found) = resolve_command_in(config_root, command) {
+        return Some(found);
+    }
+    if plugin_id == "python" && command == "basedpyright-langserver" {
+        return resolve_command_in(config_root, "pyright-langserver");
+    }
+    if plugin_id == "cpp" && command == "clangd" && Path::new("/usr/bin/clangd").is_file() {
+        return Some(PathBuf::from("/usr/bin/clangd"));
+    }
+    None
+}
+
 /// Lists built-in catalog items with installation and binary readiness status.
 pub fn list_catalog_in(config_root: &Path) -> Vec<CatalogItemStatus> {
     let plugins_root = plugins_dir_in(config_root);
@@ -453,10 +496,10 @@ pub fn list_catalog_in(config_root: &Path) -> Vec<CatalogItemStatus> {
             let installed = manifest_path_for(&plugins_root, entry.kind, entry.id).is_file();
             let lsp_installed = entry
                 .lsp_command
-                .is_some_and(|cmd| resolve_command_in(config_root, cmd).is_some());
+                .is_some_and(|cmd| resolve_catalog_binary(config_root, entry.id, cmd).is_some());
             let formatter_installed = entry
                 .formatter_command
-                .is_some_and(|cmd| resolve_command_in(config_root, cmd).is_some());
+                .is_some_and(|cmd| resolve_catalog_binary(config_root, entry.id, cmd).is_some());
 
             CatalogItemStatus {
                 id: entry.id.into(),
@@ -475,6 +518,334 @@ pub fn list_catalog_in(config_root: &Path) -> Vec<CatalogItemStatus> {
 
 pub fn list_catalog() -> Vec<CatalogItemStatus> {
     list_catalog_in(&config_dir())
+}
+
+const SEEDED_LANGUAGES_FILE: &str = ".seeded-languages.json";
+
+/// Seeds all built-in language plugin manifests once per config directory (zero network I/O)
+/// so newly shipped languages are installed by default without resurrecting removed ones.
+pub fn ensure_default_language_plugins_in(config_root: &Path) -> Result<Vec<String>, String> {
+    let plugins_root = plugins_dir_in(config_root);
+    fs::create_dir_all(&plugins_root)
+        .map_err(|err| format!("failed to create {}: {err}", plugins_root.display()))?;
+    let marker_path = plugins_root.join(SEEDED_LANGUAGES_FILE);
+    let mut seeded: Vec<String> = fs::read_to_string(&marker_path)
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default();
+
+    let mut newly_seeded = Vec::new();
+    let mut marker_dirty = false;
+
+    for entry in CATALOG.iter().filter(|item| item.kind == "language") {
+        if seeded.iter().any(|id| id == entry.id) {
+            continue;
+        }
+        let manifest_path = manifest_path_for(&plugins_root, entry.kind, entry.id);
+        if !manifest_path.is_file() {
+            install_plugin_in(config_root, entry.id, false)?;
+            newly_seeded.push(entry.id.to_string());
+        }
+        seeded.push(entry.id.to_string());
+        marker_dirty = true;
+    }
+
+    if marker_dirty {
+        seeded.sort();
+        seeded.dedup();
+        let body = serde_json::to_string_pretty(&seeded)
+            .map_err(|err| format!("failed to serialize {SEEDED_LANGUAGES_FILE}: {err}"))?;
+        fs::write(&marker_path, format!("{body}\n"))
+            .map_err(|err| format!("failed to write {}: {err}", marker_path.display()))?;
+    }
+
+    Ok(newly_seeded)
+}
+
+pub fn ensure_default_language_plugins() -> Result<Vec<String>, String> {
+    ensure_default_language_plugins_in(&config_dir())
+}
+
+fn check_entry_binaries(config_root: &Path, entry: &CatalogEntry) -> Vec<DoctorBinaryStatus> {
+    let mut binaries = Vec::new();
+    if let Some(cmd) = entry.lsp_command {
+        let resolved = resolve_catalog_binary(config_root, entry.id, cmd);
+        binaries.push(DoctorBinaryStatus {
+            role: "lsp".into(),
+            command: cmd.into(),
+            installed: resolved.is_some(),
+            resolved_path: resolved.map(|p| p.display().to_string()),
+        });
+    }
+    if let Some(cmd) = entry.formatter_command {
+        let resolved = resolve_catalog_binary(config_root, entry.id, cmd);
+        binaries.push(DoctorBinaryStatus {
+            role: "formatter".into(),
+            command: cmd.into(),
+            installed: resolved.is_some(),
+            resolved_path: resolved.map(|p| p.display().to_string()),
+        });
+    }
+    binaries
+}
+
+fn select_doctor_entries(
+    plugins_root: &Path,
+    targets: &[String],
+) -> Vec<&'static CatalogEntry> {
+    if !targets.is_empty() {
+        let wanted: Vec<String> = targets.iter().map(|t| t.trim().to_lowercase()).collect();
+        return CATALOG
+            .iter()
+            .filter(|entry| entry.kind == "language" && wanted.iter().any(|w| w == entry.id))
+            .collect();
+    }
+    CATALOG
+        .iter()
+        .filter(|entry| {
+            entry.kind == "language"
+                && manifest_path_for(plugins_root, entry.kind, entry.id).is_file()
+        })
+        .collect()
+}
+
+type BinaryInstallOutcome = (Vec<String>, Option<(&'static str, &'static str)>);
+
+fn install_language_binaries(
+    config_root: &Path,
+    bin_dir: &Path,
+    id: &str,
+) -> Result<BinaryInstallOutcome, String> {
+    let mut messages = Vec::new();
+    let mut replacement = None;
+
+    match id {
+        "go" => {
+            if let Some(found) = resolve_command_in(config_root, "gopls") {
+                messages.push(format!("gopls already available at {}", found.display()));
+            } else {
+                messages.push(install_gopls(config_root, bin_dir)?);
+            }
+            if let Some(found) = resolve_command_in(config_root, "gofmt") {
+                messages.push(format!("gofmt already available at {}", found.display()));
+            } else {
+                messages.push("gofmt not found (install Go toolchain)".into());
+            }
+        }
+        "rust" => {
+            if let Some(found) = resolve_command_in(config_root, "rust-analyzer") {
+                messages.push(format!(
+                    "rust-analyzer already available at {}",
+                    found.display()
+                ));
+            } else {
+                messages.push(install_rust_analyzer(config_root, bin_dir)?);
+            }
+            if let Some(found) = resolve_command_in(config_root, "rustfmt") {
+                messages.push(format!("rustfmt already available at {}", found.display()));
+            } else {
+                messages.push("rustfmt not found (run: rustup component add rustfmt)".into());
+            }
+        }
+        "python" => {
+            let (chosen_cmd, msg) = install_python_lsp(config_root, bin_dir)?;
+            messages.push(msg);
+            if chosen_cmd != "basedpyright-langserver" {
+                replacement = Some(("basedpyright-langserver", chosen_cmd));
+            }
+            if let Some(found) = resolve_command_in(config_root, "ruff") {
+                messages.push(format!("ruff already available at {}", found.display()));
+            } else {
+                messages.push(install_ruff(config_root, bin_dir)?);
+            }
+        }
+        "typescript" => {
+            if let Some(found) = resolve_command_in(config_root, "typescript-language-server") {
+                messages.push(format!(
+                    "typescript-language-server already available at {}",
+                    found.display()
+                ));
+            } else {
+                messages.push(install_npm_tool(
+                    config_root,
+                    bin_dir,
+                    "typescript",
+                    &["typescript", "typescript-language-server"],
+                    "typescript-language-server",
+                )?);
+            }
+        }
+        "yaml" => {
+            if let Some(found) = resolve_command_in(config_root, "yaml-language-server") {
+                messages.push(format!(
+                    "yaml-language-server already available at {}",
+                    found.display()
+                ));
+            } else {
+                messages.push(install_npm_tool(
+                    config_root,
+                    bin_dir,
+                    "yaml",
+                    &["yaml-language-server"],
+                    "yaml-language-server",
+                )?);
+            }
+        }
+        "toml" => {
+            if let Some(found) = resolve_command_in(config_root, "taplo") {
+                messages.push(format!("taplo already available at {}", found.display()));
+            } else {
+                messages.push(install_taplo(config_root, bin_dir)?);
+            }
+        }
+        "shell" => {
+            if let Some(found) = resolve_command_in(config_root, "bash-language-server") {
+                messages.push(format!(
+                    "bash-language-server already available at {}",
+                    found.display()
+                ));
+            } else {
+                messages.push(install_npm_tool(
+                    config_root,
+                    bin_dir,
+                    "shell",
+                    &["bash-language-server"],
+                    "bash-language-server",
+                )?);
+            }
+        }
+        "json" => {
+            if let Some(found) = resolve_command_in(config_root, "vscode-json-language-server") {
+                messages.push(format!(
+                    "vscode-json-language-server already available at {}",
+                    found.display()
+                ));
+            } else {
+                messages.push(install_npm_tool(
+                    config_root,
+                    bin_dir,
+                    "json",
+                    &["vscode-langservers-extracted"],
+                    "vscode-json-language-server",
+                )?);
+            }
+        }
+        "cpp" => {
+            if let Some(found) = resolve_command_in(config_root, "clangd") {
+                messages.push(format!("clangd already available at {}", found.display()));
+            } else if Path::new("/usr/bin/clangd").is_file() {
+                messages.push("clangd available at /usr/bin/clangd".into());
+            } else {
+                messages.push(
+                    "clangd not found (install Xcode Command Line Tools or llvm via Homebrew)"
+                        .into(),
+                );
+            }
+        }
+        _ => {}
+    }
+
+    Ok((messages, replacement))
+}
+
+fn summarize_doctor(plugins: Vec<DoctorPluginStatus>) -> DoctorReport {
+    let ready_count = plugins.iter().filter(|p| p.ready).count();
+    let missing_count = plugins.len().saturating_sub(ready_count);
+    DoctorReport {
+        plugins,
+        ready_count,
+        missing_count,
+    }
+}
+
+/// Checks LSP/formatter binary availability for installed language plugins (or `targets`).
+pub fn doctor_check_in(config_root: &Path, targets: &[String]) -> DoctorReport {
+    let plugins_root = plugins_dir_in(config_root);
+    let statuses = select_doctor_entries(&plugins_root, targets)
+        .into_iter()
+        .map(|entry| {
+            let installed = manifest_path_for(&plugins_root, entry.kind, entry.id).is_file();
+            let binaries = check_entry_binaries(config_root, entry);
+            let ready = binaries.iter().all(|b| b.installed);
+            DoctorPluginStatus {
+                id: entry.id.into(),
+                name: entry.name.into(),
+                installed,
+                ready,
+                binaries,
+                messages: Vec::new(),
+                error: None,
+            }
+        })
+        .collect();
+    summarize_doctor(statuses)
+}
+
+pub fn doctor_check(targets: &[String]) -> DoctorReport {
+    doctor_check_in(&config_dir(), targets)
+}
+
+/// Seeds default language manifests and downloads missing LSP/formatter binaries without
+/// stopping on individual plugin errors.
+pub fn doctor_fix_in(config_root: &Path, targets: &[String]) -> DoctorReport {
+    let _ = ensure_default_language_plugins_in(config_root);
+    let plugins_root = plugins_dir_in(config_root);
+    let bin_dir = managed_bin_dir_in(config_root);
+    let _ = fs::create_dir_all(&bin_dir);
+
+    let statuses = select_doctor_entries(&plugins_root, targets)
+        .into_iter()
+        .map(|entry| {
+            let manifest_path = manifest_path_for(&plugins_root, entry.kind, entry.id);
+            let mut installed = manifest_path.is_file();
+            let mut messages = Vec::new();
+            let mut error = None;
+
+            if !installed
+                && !targets.is_empty()
+                && install_plugin_in(config_root, entry.id, false).is_ok()
+            {
+                installed = true;
+                messages.push(format!("Installed {} manifest", entry.id));
+            }
+
+            let before = check_entry_binaries(config_root, entry);
+            if before.iter().any(|b| !b.installed) {
+                match install_language_binaries(config_root, &bin_dir, entry.id) {
+                    Ok((install_msgs, replacement)) => {
+                        messages.extend(install_msgs);
+                        if let Some((from, to)) = replacement
+                            && let Ok(existing) = fs::read_to_string(&manifest_path)
+                            && existing.contains(from)
+                        {
+                            let _ = fs::write(&manifest_path, existing.replace(from, to));
+                        }
+                    }
+                    Err(err) => {
+                        error = Some(err);
+                    }
+                }
+            }
+
+            let binaries = check_entry_binaries(config_root, entry);
+            let ready = binaries.iter().all(|b| b.installed);
+            DoctorPluginStatus {
+                id: entry.id.into(),
+                name: entry.name.into(),
+                installed,
+                ready,
+                binaries,
+                messages,
+                error,
+            }
+        })
+        .collect();
+
+    summarize_doctor(statuses)
+}
+
+pub fn doctor_fix(targets: &[String]) -> DoctorReport {
+    doctor_fix_in(&config_dir(), targets)
 }
 
 /// Installs a built-in plugin by ID or downloads a remote `.toml` / `.json` manifest URL.
@@ -509,132 +880,10 @@ pub fn install_plugin_in(
         fs::create_dir_all(&bin_dir)
             .map_err(|err| format!("failed to create {}: {err}", bin_dir.display()))?;
 
-        match entry.id {
-            "go" => {
-                if let Some(found) = resolve_command_in(config_root, "gopls") {
-                    messages.push(format!("gopls already available at {}", found.display()));
-                } else {
-                    messages.push(install_gopls(config_root, &bin_dir)?);
-                }
-                if let Some(found) = resolve_command_in(config_root, "gofmt") {
-                    messages.push(format!("gofmt already available at {}", found.display()));
-                } else {
-                    messages.push("gofmt not found (install Go toolchain)".into());
-                }
-            }
-            "rust" => {
-                if let Some(found) = resolve_command_in(config_root, "rust-analyzer") {
-                    messages.push(format!(
-                        "rust-analyzer already available at {}",
-                        found.display()
-                    ));
-                } else {
-                    messages.push(install_rust_analyzer(config_root, &bin_dir)?);
-                }
-                if let Some(found) = resolve_command_in(config_root, "rustfmt") {
-                    messages.push(format!("rustfmt already available at {}", found.display()));
-                } else {
-                    messages.push("rustfmt not found (run: rustup component add rustfmt)".into());
-                }
-            }
-            "python" => {
-                let (chosen_cmd, msg) = install_python_lsp(config_root, &bin_dir)?;
-                messages.push(msg);
-                if chosen_cmd != "basedpyright-langserver" {
-                    manifest_text =
-                        manifest_text.replace("basedpyright-langserver", chosen_cmd);
-                }
-                if let Some(found) = resolve_command_in(config_root, "ruff") {
-                    messages.push(format!("ruff already available at {}", found.display()));
-                } else {
-                    messages.push(install_ruff(config_root, &bin_dir)?);
-                }
-            }
-            "typescript" => {
-                if let Some(found) = resolve_command_in(config_root, "typescript-language-server") {
-                    messages.push(format!(
-                        "typescript-language-server already available at {}",
-                        found.display()
-                    ));
-                } else {
-                    messages.push(install_npm_tool(
-                        config_root,
-                        &bin_dir,
-                        "typescript",
-                        &["typescript", "typescript-language-server"],
-                        "typescript-language-server",
-                    )?);
-                }
-            }
-            "yaml" => {
-                if let Some(found) = resolve_command_in(config_root, "yaml-language-server") {
-                    messages.push(format!(
-                        "yaml-language-server already available at {}",
-                        found.display()
-                    ));
-                } else {
-                    messages.push(install_npm_tool(
-                        config_root,
-                        &bin_dir,
-                        "yaml",
-                        &["yaml-language-server"],
-                        "yaml-language-server",
-                    )?);
-                }
-            }
-            "toml" => {
-                if let Some(found) = resolve_command_in(config_root, "taplo") {
-                    messages.push(format!("taplo already available at {}", found.display()));
-                } else {
-                    messages.push(install_taplo(config_root, &bin_dir)?);
-                }
-            }
-            "shell" => {
-                if let Some(found) = resolve_command_in(config_root, "bash-language-server") {
-                    messages.push(format!(
-                        "bash-language-server already available at {}",
-                        found.display()
-                    ));
-                } else {
-                    messages.push(install_npm_tool(
-                        config_root,
-                        &bin_dir,
-                        "shell",
-                        &["bash-language-server"],
-                        "bash-language-server",
-                    )?);
-                }
-            }
-            "json" => {
-                if let Some(found) = resolve_command_in(config_root, "vscode-json-language-server")
-                {
-                    messages.push(format!(
-                        "vscode-json-language-server already available at {}",
-                        found.display()
-                    ));
-                } else {
-                    messages.push(install_npm_tool(
-                        config_root,
-                        &bin_dir,
-                        "json",
-                        &["vscode-langservers-extracted"],
-                        "vscode-json-language-server",
-                    )?);
-                }
-            }
-            "cpp" => {
-                if let Some(found) = resolve_command_in(config_root, "clangd") {
-                    messages.push(format!("clangd already available at {}", found.display()));
-                } else if Path::new("/usr/bin/clangd").is_file() {
-                    messages.push("clangd available at /usr/bin/clangd".into());
-                } else {
-                    messages.push(
-                        "clangd not found (install Xcode Command Line Tools or llvm via Homebrew)"
-                            .into(),
-                    );
-                }
-            }
-            _ => {}
+        let (install_msgs, replacement) = install_language_binaries(config_root, &bin_dir, entry.id)?;
+        messages.extend(install_msgs);
+        if let Some((from, to)) = replacement {
+            manifest_text = manifest_text.replace(from, to);
         }
     } else if !install_binaries
         && entry.id == "python"
@@ -1144,5 +1393,52 @@ mod tests {
         assert!(install_plugin_in(cfg.path(), "does-not-exist", false).is_err());
         assert!(install_plugin_in(cfg.path(), "https://example.com/plugin.sh", false).is_err());
         assert!(remove_plugin_in(cfg.path(), "../escape").is_err());
+    }
+
+    #[test]
+    fn seeds_default_language_plugins_once_and_respects_removal() {
+        let cfg = TempConfig::new("seed");
+
+        let seeded = ensure_default_language_plugins_in(cfg.path()).expect("seed defaults");
+        for lang in [
+            "go",
+            "rust",
+            "python",
+            "typescript",
+            "cpp",
+            "yaml",
+            "toml",
+            "shell",
+            "json",
+        ] {
+            assert!(seeded.iter().any(|id| id == lang), "expected seeded {lang}");
+        }
+
+        // Remove one plugin and ensure re-seeding does not resurrect it.
+        assert!(remove_plugin_in(cfg.path(), "go").expect("remove go"));
+        let again = ensure_default_language_plugins_in(cfg.path()).expect("re-seed");
+        assert!(again.is_empty());
+        let catalog = list_catalog_in(cfg.path());
+        assert!(catalog.iter().any(|item| item.id == "go" && !item.installed));
+        assert!(catalog.iter().any(|item| item.id == "rust" && item.installed));
+    }
+
+    #[test]
+    fn doctor_check_reports_ready_and_missing_binaries() {
+        let cfg = TempConfig::new("doctor");
+        ensure_default_language_plugins_in(cfg.path()).expect("seed defaults");
+        let bin = managed_bin_dir_in(cfg.path());
+        fs::create_dir_all(&bin).expect("create managed bin");
+        fs::write(bin.join(executable_name("taplo")), "").expect("write stub taplo");
+
+        let report = doctor_check_in(cfg.path(), &["toml".into()]);
+        assert_eq!(report.plugins.len(), 1);
+        assert_eq!(report.ready_count, 1);
+        assert_eq!(report.missing_count, 0);
+        assert!(report.plugins[0].binaries.iter().all(|b| b.installed));
+
+        let all = doctor_check_in(cfg.path(), &[]);
+        assert_eq!(all.plugins.len(), 9);
+        assert_eq!(all.ready_count + all.missing_count, 9);
     }
 }

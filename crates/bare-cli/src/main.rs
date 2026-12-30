@@ -61,6 +61,17 @@ enum Command {
         #[command(subcommand)]
         action: PluginCommand,
     },
+    /// Check installed language plugins and optionally download missing LSP/formatter binaries.
+    Doctor {
+        /// Download missing LSP and formatter binaries.
+        #[arg(long, alias = "fix")]
+        install: bool,
+        /// Optional list of plugin IDs to inspect/install (defaults to all installed language plugins).
+        targets: Vec<String>,
+        /// Output raw JSON.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -410,6 +421,7 @@ fn run(cli: Cli) -> Result<(), String> {
         },
         Command::Plugin { action } => match action {
             PluginCommand::List { json } => {
+                let _ = bare_protocol::plugins::ensure_default_language_plugins();
                 let items = bare_protocol::plugins::list_catalog();
                 if json {
                     let text = serde_json::to_string(&items).map_err(|err| err.to_string())?;
@@ -456,6 +468,51 @@ fn run(cli: Cli) -> Result<(), String> {
                 }
             }
         },
+        Command::Doctor {
+            install,
+            targets,
+            json,
+        } => {
+            let _ = bare_protocol::plugins::ensure_default_language_plugins();
+            let report = if install {
+                bare_protocol::plugins::doctor_fix(&targets)
+            } else {
+                bare_protocol::plugins::doctor_check(&targets)
+            };
+            if json {
+                let text = serde_json::to_string(&report).map_err(|err| err.to_string())?;
+                println!("{text}");
+            } else {
+                for plugin in &report.plugins {
+                    let mark = if plugin.ready { "✓" } else { "✗" };
+                    let summary: Vec<String> = plugin
+                        .binaries
+                        .iter()
+                        .map(|bin| {
+                            if bin.installed {
+                                let where_str = bin.resolved_path.as_deref().unwrap_or("found");
+                                format!("{} ({where_str})", bin.command)
+                            } else {
+                                format!("{} (missing)", bin.command)
+                            }
+                        })
+                        .collect();
+                    println!("{mark} {:<14} {}", plugin.id, summary.join(", "));
+                    for msg in &plugin.messages {
+                        println!("    {msg}");
+                    }
+                    if let Some(ref err) = plugin.error {
+                        println!("    error: {err}");
+                    }
+                }
+                if !install && report.missing_count > 0 {
+                    println!(
+                        "\n{} plugin(s) missing binaries. Run `bare doctor --install` to download them.",
+                        report.missing_count
+                    );
+                }
+            }
+        }
     }
 
     Ok(())
@@ -576,6 +633,38 @@ mod tests {
             Some(Command::Plugin {
                 action: PluginCommand::Remove { ref id }
             }) if id == "go"
+        ));
+
+        let doc = Cli::try_parse_from(["bare", "doctor"]).expect("parse doctor");
+        assert!(matches!(
+            doc.command,
+            Some(Command::Doctor {
+                install: false,
+                ref targets,
+                json: false
+            }) if targets.is_empty()
+        ));
+
+        let doc_inst =
+            Cli::try_parse_from(["bare", "doctor", "--fix", "go", "rust"]).expect("parse doctor fix");
+        assert!(matches!(
+            doc_inst.command,
+            Some(Command::Doctor {
+                install: true,
+                ref targets,
+                json: false
+            }) if targets == &vec!["go".to_string(), "rust".to_string()]
+        ));
+
+        let doc_json =
+            Cli::try_parse_from(["bare", "doctor", "--install", "--json"]).expect("parse doctor json");
+        assert!(matches!(
+            doc_json.command,
+            Some(Command::Doctor {
+                install: true,
+                json: true,
+                ..
+            })
         ));
     }
 

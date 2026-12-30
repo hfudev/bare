@@ -492,7 +492,32 @@ async fn reload_plugins(state: State<'_, PluginState>) -> Result<plugins::Plugin
 
 #[tauri::command]
 async fn list_plugin_catalog() -> Result<Vec<bare_protocol::plugins::CatalogItemStatus>, String> {
-    spawn_worker("plugin", || Ok(bare_protocol::plugins::list_catalog())).await
+    spawn_worker("plugin", || {
+        let _ = bare_protocol::plugins::ensure_default_language_plugins();
+        Ok(bare_protocol::plugins::list_catalog())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn doctor_check(
+    targets: Option<Vec<String>>,
+) -> Result<bare_protocol::plugins::DoctorReport, String> {
+    let filter = targets.unwrap_or_default();
+    spawn_worker("doctor", move || Ok(bare_protocol::plugins::doctor_check(&filter))).await
+}
+
+#[tauri::command]
+async fn doctor_fix(
+    state: State<'_, PluginState>,
+    targets: Option<Vec<String>>,
+) -> Result<bare_protocol::plugins::DoctorReport, String> {
+    let filter = targets.unwrap_or_default();
+    let report =
+        spawn_worker("doctor", move || Ok(bare_protocol::plugins::doctor_fix(&filter))).await?;
+    let loaded = spawn_worker("plugin", || Ok(plugins::load_plugins())).await?;
+    state.replace(loaded);
+    Ok(report)
 }
 
 #[tauri::command]
@@ -767,6 +792,8 @@ pub fn run() {
             list_plugins,
             reload_plugins,
             list_plugin_catalog,
+            doctor_check,
+            doctor_fix,
             install_plugin,
             remove_plugin,
             lsp_did_open,
