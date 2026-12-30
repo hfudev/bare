@@ -22,6 +22,7 @@ use tokio::sync::oneshot;
 
 const TERMINAL_SNAPSHOT_EVENT: &str = "bare://terminal-snapshot";
 const OPEN_TARGET_EVENT: &str = "bare://open-target";
+const LSP_DIAGNOSTICS_EVENT: &str = "bare://lsp-diagnostics";
 
 struct PluginState(Mutex<plugins::PluginRegistry>);
 
@@ -710,7 +711,13 @@ pub fn run() {
                     macos::handle_menu_event(handle, event.id().as_ref());
                 });
             }
-            app.manage(Arc::new(lsp::LspManager::new()));
+            let diag_handle = app.handle().clone();
+            let diag_sink: lsp::DiagnosticsSink = Arc::new(move |payload| {
+                let _ = diag_handle.emit(LSP_DIAGNOSTICS_EVENT, payload);
+            });
+            app.manage(Arc::new(lsp::LspManager::with_diagnostics_sink(Some(
+                diag_sink,
+            ))));
 
             let handoff_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {

@@ -4,6 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 export const TERMINAL_SNAPSHOT_EVENT = "bare://terminal-snapshot";
 export const OPEN_TARGET_EVENT = "bare://open-target";
 export const MENU_ACTION_EVENT = "bare://menu-action";
+export const LSP_DIAGNOSTICS_EVENT = "bare://lsp-diagnostics";
 
 export interface ServerStatus {
   version: string;
@@ -220,6 +221,7 @@ export interface EditorSettings {
   trimTrailingWhitespace: boolean;
   insertFinalNewline: boolean;
   wordWrap?: boolean;
+  lspDiagnostics?: boolean;
   theme?: string | null;
   formatters: Record<string, FormatterConfig>;
 }
@@ -389,6 +391,26 @@ export interface LspLocation {
   path: string;
   line: number;
   col: number;
+}
+
+export interface LspDiagnostic {
+  start_line: number;
+  start_col: number;
+  end_line: number;
+  end_col: number;
+  severity: number;
+  message: string;
+}
+
+export interface LspDiagnosticsPayload {
+  path: string;
+  diagnostics: LspDiagnostic[];
+}
+
+export function listenLspDiagnostics(
+  handler: (payload: LspDiagnosticsPayload) => void,
+): Promise<() => void> {
+  return subscribeTauriEvent(LSP_DIAGNOSTICS_EVENT, handler);
 }
 
 export interface LspCallItem {

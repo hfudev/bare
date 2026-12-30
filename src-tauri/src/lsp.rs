@@ -17,6 +17,25 @@ use crate::plugins::{LspPlugin, resolve_lsp_command, resolve_workspace_root};
 
 const INIT_TIMEOUT: Duration = Duration::from_secs(10);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(3);
+const MAX_DIAGNOSTICS_PER_FILE: usize = 200;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LspDiagnostic {
+    pub start_line: usize,
+    pub start_col: usize,
+    pub end_line: usize,
+    pub end_col: usize,
+    pub severity: u8,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LspDiagnosticsPayload {
+    pub path: String,
+    pub diagnostics: Vec<LspDiagnostic>,
+}
+
+pub type DiagnosticsSink = Arc<dyn Fn(LspDiagnosticsPayload) + Send + Sync>;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LspLocation {
@@ -133,7 +152,11 @@ struct LspClient {
 }
 
 impl LspClient {
-    async fn spawn(plugin: &LspPlugin, workspace_root: &Path) -> Result<Arc<Self>, String> {
+    async fn spawn(
+        plugin: &LspPlugin,
+        workspace_root: &Path,
+        diagnostics_sink: Option<DiagnosticsSink>,
+    ) -> Result<Arc<Self>, String> {
         let bin = resolve_lsp_command(plugin, workspace_root);
         let mut cmd = Command::new(&bin);
         cmd.args(&plugin.args)
@@ -206,6 +229,16 @@ impl LspClient {
                     continue;
                 }
 
+                if !has_id && method == Some("textDocument/publishDiagnostics") {
+                    if let Some(ref sink) = diagnostics_sink
+                        && let Some(params) = msg.get("params")
+                        && let Some(payload) = parse_publish_diagnostics(params)
+                    {
+                        sink(payload);
+                    }
+                    continue;
+                }
+
                 if has_id && let Some(req_method) = method {
                     let result = match req_method {
                         "workspace/configuration" => {
@@ -250,7 +283,8 @@ impl LspClient {
                     "definition": {},
                     "implementation": {},
                     "references": {},
-                    "callHierarchy": {}
+                    "callHierarchy": {},
+                    "publishDiagnostics": {}
                 },
                 "workspace": {
                     "configuration": true
@@ -433,6 +467,45 @@ fn parse_pos_1based(pos: &Value) -> (usize, usize) {
     (line, col)
 }
 
+fn parse_publish_diagnostics(params: &Value) -> Option<LspDiagnosticsPayload> {
+    let uri = params.get("uri").and_then(|v| v.as_str())?;
+    let path = file_uri_to_path(uri)?.display().to_string();
+    let diagnostics = params
+        .get("diagnostics")
+        .and_then(|v| v.as_array())
+        .map(|items| {
+            items
+                .iter()
+                .take(MAX_DIAGNOSTICS_PER_FILE)
+                .filter_map(|item| {
+                    let range = item.get("range")?;
+                    let (start_line, start_col) = parse_pos_1based(range.get("start")?);
+                    let (end_line, end_col) = parse_pos_1based(range.get("end")?);
+                    let severity = item
+                        .get("severity")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(1)
+                        .clamp(1, 4) as u8;
+                    let message = item
+                        .get("message")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    Some(LspDiagnostic {
+                        start_line,
+                        start_col,
+                        end_line,
+                        end_col,
+                        severity,
+                        message,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(LspDiagnosticsPayload { path, diagnostics })
+}
+
 fn parse_single_location(target: &Value) -> Option<LspLocation> {
     let uri = target
         .get("uri")
@@ -532,6 +605,7 @@ pub struct DocContext<'a> {
 pub struct LspManager {
     clients: Mutex<HashMap<ClientKey, Arc<LspClient>>>,
     open_docs: Mutex<HashMap<String, ClientKey>>,
+    diagnostics_sink: Option<DiagnosticsSink>,
 }
 
 impl Default for LspManager {
@@ -542,9 +616,14 @@ impl Default for LspManager {
 
 impl LspManager {
     pub fn new() -> Self {
+        Self::with_diagnostics_sink(None)
+    }
+
+    pub fn with_diagnostics_sink(diagnostics_sink: Option<DiagnosticsSink>) -> Self {
         Self {
             clients: Mutex::new(HashMap::new()),
             open_docs: Mutex::new(HashMap::new()),
+            diagnostics_sink,
         }
     }
 
@@ -561,7 +640,8 @@ impl LspManager {
             return Ok((key, existing));
         }
 
-        let client = LspClient::spawn(plugin, &workspace_root).await?;
+        let client =
+            LspClient::spawn(plugin, &workspace_root, self.diagnostics_sink.clone()).await?;
         let mut clients = lock_unpoisoned(&self.clients);
         let entry = clients.entry(key.clone()).or_insert(client);
         Ok((key, Arc::clone(entry)))
@@ -810,6 +890,13 @@ while True:
     method = msg.get("method")
     if method == "initialize":
         send({"jsonrpc": "2.0", "id": msg["id"], "result": {"capabilities": {"definitionProvider": True, "implementationProvider": True, "referencesProvider": True, "callHierarchyProvider": True}}})
+    elif method == "initialized":
+        send({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": {
+            "uri": uri,
+            "diagnostics": [
+                {"range": {"start": {"line": 0, "character": 3}, "end": {"line": 0, "character": 9}}, "severity": 1, "message": "boom"}
+            ]
+        }})
     elif method == "textDocument/definition":
         send({"jsonrpc": "2.0", "id": msg["id"], "result": [
             {"uri": uri, "range": {"start": {"line": 1, "character": 4}, "end": {"line": 1, "character": 9}}},
@@ -853,7 +940,11 @@ while True:
         break
 "#;
 
-        let manager = LspManager::new();
+        let received = Arc::new(Mutex::new(Vec::<LspDiagnosticsPayload>::new()));
+        let received_sink = Arc::clone(&received);
+        let manager = LspManager::with_diagnostics_sink(Some(Arc::new(move |payload| {
+            lock_unpoisoned(&received_sink).push(payload);
+        })));
         let plugin = LspPlugin {
             id: "mock".into(),
             name: "Mock LSP".into(),
@@ -920,6 +1011,15 @@ while True:
         assert_eq!(hierarchy.callees[0].name, "callee_fn");
         assert_eq!(hierarchy.callees[0].line, 11);
         assert_eq!(hierarchy.callees[0].col, 5);
+
+        let diags = lock_unpoisoned(&received).clone();
+        assert_eq!(diags.len(), 1);
+        assert_eq!(diags[0].path, "/tmp/bare-mock-lsp.txt");
+        assert_eq!(diags[0].diagnostics.len(), 1);
+        assert_eq!(diags[0].diagnostics[0].start_line, 1);
+        assert_eq!(diags[0].diagnostics[0].start_col, 4);
+        assert_eq!(diags[0].diagnostics[0].severity, 1);
+        assert_eq!(diags[0].diagnostics[0].message, "boom");
 
         manager.shutdown_all().await;
     }

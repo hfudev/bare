@@ -4,6 +4,7 @@ import {
   basename,
   isMacPlatform,
   type LspCallHierarchy,
+  type LspDiagnostic,
   type LspLocation,
   type ThemePlugin,
 } from "../lib/bareApi";
@@ -40,6 +41,7 @@ interface EditorPanelProps {
   activeTheme: ThemePlugin | null;
   wordWrap: boolean;
   onToggleWordWrap: () => void;
+  diagnostics: LspDiagnostic[];
   lspPanel: LspPanelState | null;
   jumpTarget: JumpTarget | null;
   currentCursorRef: MutableRefObject<LspLocation | null>;
@@ -89,6 +91,7 @@ export function EditorPanel({
   activeTheme,
   wordWrap,
   onToggleWordWrap,
+  diagnostics,
   lspPanel,
   jumpTarget,
   currentCursorRef,
@@ -331,6 +334,7 @@ export function EditorPanel({
           projectRoot={projectRoot}
           activeTheme={activeTheme}
           wordWrap={wordWrap}
+          diagnostics={diagnostics}
           jumpTarget={jumpTarget}
           currentCursorRef={currentCursorRef}
           onCursorPosChange={setCursorPos}

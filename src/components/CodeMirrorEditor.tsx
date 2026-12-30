@@ -45,6 +45,7 @@ import {
   isMacPlatform,
   lspCallHierarchy,
   type LspCallHierarchy,
+  type LspDiagnostic,
   lspFindReferences,
   lspGotoDefinition,
   lspGotoImplementation,
@@ -70,6 +71,7 @@ interface CodeMirrorEditorProps {
   projectRoot: string | null;
   activeTheme: ThemePlugin | null;
   wordWrap?: boolean;
+  diagnostics?: LspDiagnostic[];
   jumpTarget: JumpTarget | null;
   currentCursorRef?: MutableRefObject<LspLocation | null>;
   onCursorPosChange?: (pos: { line: number; col: number }) => void;
@@ -91,6 +93,56 @@ const programmaticAnnotation = Annotation.define<boolean>();
 const IDENT_CHAR_RE = /[\p{L}\p{N}_$]/u;
 const setDefLinkEffect = StateEffect.define<{ from: number; to: number } | null>();
 const defLinkMark = Decoration.mark({ class: "cm-def-link" });
+const setDiagnosticsEffect = StateEffect.define<LspDiagnostic[]>();
+
+const diagnosticsField = StateField.define<DecorationSet>({
+  create() {
+    return Decoration.none;
+  },
+  update(value, tr) {
+    let next = tr.docChanged ? Decoration.none : value;
+    for (const effect of tr.effects) {
+      if (effect.is(setDiagnosticsEffect)) {
+        const doc = tr.state.doc;
+        if (doc.length === 0 || effect.value.length === 0) {
+          next = Decoration.none;
+          continue;
+        }
+        const marks: Array<{ from: number; to: number; deco: Decoration }> = [];
+        for (const diag of effect.value) {
+          const startLineNum = Math.max(1, Math.min(diag.start_line, doc.lines));
+          const endLineNum = Math.max(startLineNum, Math.min(diag.end_line, doc.lines));
+          const startLine = doc.line(startLineNum);
+          const endLine = doc.line(endLineNum);
+          let from = startLine.from + Math.max(0, Math.min(diag.start_col - 1, startLine.length));
+          let to = endLine.from + Math.max(0, Math.min(diag.end_col - 1, endLine.length));
+          if (to <= from) {
+            if (from < doc.length) {
+              to = Math.min(doc.length, from + 1);
+            } else if (from > 0) {
+              from -= 1;
+            } else {
+              continue;
+            }
+          }
+          const cls = diag.severity === 1 ? "cm-diag-error" : "cm-diag-warning";
+          marks.push({
+            from,
+            to,
+            deco: Decoration.mark({
+              class: cls,
+              attributes: { title: diag.message },
+            }),
+          });
+        }
+        marks.sort((a, b) => a.from - b.from || a.to - b.to);
+        next = Decoration.set(marks.map((m) => m.deco.range(m.from, m.to)));
+      }
+    }
+    return next;
+  },
+  provide: (field) => EditorView.decorations.from(field),
+});
 
 const defLinkField = StateField.define<DecorationSet>({
   create() {
@@ -321,6 +373,7 @@ export function CodeMirrorEditor({
   projectRoot,
   activeTheme,
   wordWrap = false,
+  diagnostics,
   jumpTarget,
   currentCursorRef,
   onCursorPosChange,
@@ -669,6 +722,7 @@ export function CodeMirrorEditor({
       drawSelection(),
       EditorState.allowMultipleSelections.of(true),
       defLinkField,
+      diagnosticsField,
       EditorView.domEventHandlers({
         mousemove(event, view) {
           const coords = { x: event.clientX, y: event.clientY };
@@ -968,6 +1022,18 @@ export function CodeMirrorEditor({
       annotations: programmaticAnnotation.of(true),
     });
   }, [wordWrap]);
+
+  // Apply opt-in LSP diagnostics underlines.
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view) {
+      return;
+    }
+    view.dispatch({
+      effects: setDiagnosticsEffect.of(diagnostics ?? []),
+      annotations: programmaticAnnotation.of(true),
+    });
+  }, [diagnostics, tabId]);
 
   // Handle declarative `select-all` and `focus-editor` commands.
   useEffect(() => {

@@ -48,6 +48,8 @@ pub struct EditorSettings {
     #[serde(default)]
     pub word_wrap: bool,
     #[serde(default)]
+    pub lsp_diagnostics: bool,
+    #[serde(default)]
     pub theme: Option<String>,
     #[serde(default)]
     pub formatters: BTreeMap<String, FormatterConfig>,
@@ -60,6 +62,7 @@ impl Default for EditorSettings {
             trim_trailing_whitespace: true,
             insert_final_newline: true,
             word_wrap: false,
+            lsp_diagnostics: false,
             theme: None,
             formatters: BTreeMap::new(),
         }

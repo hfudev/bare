@@ -1146,6 +1146,16 @@
     cursor: pointer;
   }
 
+  .cm-diag-error {
+    text-decoration: underline wavy var(--status-err);
+    text-underline-offset: 2px;
+  }
+
+  .cm-diag-warning {
+    text-decoration: underline wavy var(--status-warn);
+    text-underline-offset: 2px;
+  }
+
   .editor-context-menu {
     position: fixed;
     z-index: 1000;

@@ -33,6 +33,7 @@ import {
   getEditorSettings,
   isMacPlatform,
   killTerminal,
+  listenLspDiagnostics,
   listenMenuActions,
   listenOpenTargets,
   listenTerminalSnapshots,
@@ -40,6 +41,7 @@ import {
   listProjects,
   listTerminals,
   type LspCallHierarchy,
+  type LspDiagnostic,
   lspDidChange,
   lspDidClose,
   lspDidOpen,
@@ -80,6 +82,7 @@ const EMPTY_EDITOR_STATE: ProjectEditorState = {
   tabs: [],
   activePath: null,
 };
+const EMPTY_DIAGNOSTICS: LspDiagnostic[] = [];
 
 const LAYOUT_STORAGE_KEY = "bare.layout.v1";
 const TABS_STORAGE_KEY = "bare.tabs.v1";
@@ -264,6 +267,10 @@ export function App() {
   const [terminalOpen, setTerminalOpen] = useState(initialLayout.terminalOpen);
   const [fontSize, setFontSize] = useState(initialLayout.fontSize);
   const [wordWrap, setWordWrap] = useState(false);
+  const [lspDiagnosticsEnabled, setLspDiagnosticsEnabled] = useState(false);
+  const [diagnosticsByPath, setDiagnosticsByPath] = useState<
+    Record<string, LspDiagnostic[]>
+  >({});
   const [draggingAxis, setDraggingAxis] = useState<
     "sidebar" | "terminal" | null
   >(null);
@@ -705,6 +712,7 @@ export function App() {
       const themeId = settings.theme ?? null;
       setSelectedThemeId(themeId);
       setWordWrap(Boolean(settings.wordWrap));
+      setLspDiagnosticsEnabled(Boolean(settings.lspDiagnostics));
       const matchedTheme =
         (themeId && loadedPlugins.themes.find((t) => t.id === themeId)) || null;
       applyThemePlugin(matchedTheme);
@@ -1136,6 +1144,7 @@ export function App() {
           void getEditorSettings()
             .then((nextSettings) => {
               setWordWrap(Boolean(nextSettings.wordWrap));
+              setLspDiagnosticsEnabled(Boolean(nextSettings.lspDiagnostics));
               const nextThemeId = nextSettings.theme ?? null;
               setSelectedThemeId(nextThemeId);
               const matched =
@@ -1834,6 +1843,14 @@ export function App() {
     runAppAction(action as AppAction);
   });
 
+  // Listen for LSP diagnostics (rendered only when `lspDiagnostics: true` in settings.json).
+  useTauriSubscription(listenLspDiagnostics, (payload) => {
+    setDiagnosticsByPath((prev) => ({
+      ...prev,
+      [payload.path]: payload.diagnostics,
+    }));
+  });
+
   // Global cross-platform `Mod` shortcuts run in the capture phase so child panes never need
   // negative shortcut blacklists.
   useEffect(() => {
@@ -1964,6 +1981,12 @@ export function App() {
             activeTheme={activeTheme}
             wordWrap={wordWrap}
             onToggleWordWrap={() => void handleToggleWordWrap()}
+            diagnostics={
+              lspDiagnosticsEnabled && activeEditorState.activePath
+                ? (diagnosticsByPath[activeEditorState.activePath] ??
+                  EMPTY_DIAGNOSTICS)
+                : EMPTY_DIAGNOSTICS
+            }
             lspPanel={lspPanel}
             jumpTarget={jumpTarget}
             currentCursorRef={currentCursorRef}
